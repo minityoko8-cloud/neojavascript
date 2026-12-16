@@ -744,6 +744,7 @@ class TypeChecker {
       caps: sig.requires ? new Set(sig.requires) : sig.named ? new Set() : parent ? parent.caps : this.topCaps(),
       pure: !!sig.pure || (!sig.requires && !!parent && parent.pure),
       depth: this.fns.length + 1,
+      isTest: !!sig.isTest,
     };
     this.scoped(() => {
       params.forEach((p, i) => {
@@ -860,7 +861,7 @@ class TypeChecker {
         break;
       case 'Test': {
         if (this.fns.length) { this.error(s, 'test はファイルの一番外側に書いてください'); break; }
-        const sig = { t: fnT([], promiseT(PRIM.void)), tenv: new Map(), hasRet: true, inner: PRIM.void, isAsync: true };
+        const sig = { t: fnT([], promiseT(PRIM.void)), tenv: new Map(), hasRet: true, inner: PRIM.void, isAsync: true, isTest: true };
         // test "..." deny Network { } — その権限を使うとエラー
         for (const d of s.deny || []) if (!CAPS.includes(d.name)) this.error(d, `権限 ${d.name} はありません(${CAPS.join('・')})`);
         if (s.deny && s.deny.length) sig.requires = [...(this.capsOn ? this.topCaps() : new Set(CAPS))].filter((c) => !s.deny.some((d) => d.name === c));
@@ -1666,7 +1667,9 @@ class TypeChecker {
   tryExpr(e) {
     const frame = this.fns[this.fns.length - 1];
     const t = prune(this.infer(e.arg));
-    if (!frame) { this.error(e, '? は関数の中でしか使えません(関数の外では match で Ok / Err を調べてください)'); return PRIM.any; }
+    // 関数の外の ? は、Err や null ならプログラムをそこで止める
+    // test の中の ? も同じ(Err ならテストが失敗する)
+    if (!frame || frame.isTest) { e._top = true; return this.tryTop(e, t); }
     if (t.k === 'any') return PRIM.any;
     const ms = cases(t).map(prune);
     const okField = (m, v) => {
@@ -1685,6 +1688,17 @@ class TypeChecker {
       this.earlyReturn(PRIM.null, e, frame, '? で返す null');
       return stripNull(t);
     }
+    this.error(e, `? は Result 型か、null になりうる値にしか使えません(${typeStr(t)} 型です)`);
+    return t;
+  }
+  tryTop(e, t) {
+    if (t.k === 'any') return PRIM.any;
+    const ms = cases(t).map(prune);
+    const isRes = (m) => m.k === 'object' && m.fields.has('ok') && prune(m.fields.get('ok').t).k === 'lit';
+    if (ms.length && ms.every(isRes) && ms.some((m) => prune(m.fields.get('ok').t).value === true)) {
+      return makeUnion(ms.filter((m) => prune(m.fields.get('ok').t).value === true).map((m) => m.fields.get('value')?.t ?? PRIM.void));
+    }
+    if (hasNull(t)) return stripNull(t);
     this.error(e, `? は Result 型か、null になりうる値にしか使えません(${typeStr(t)} 型です)`);
     return t;
   }

@@ -36,6 +36,7 @@ const ok = [
 ];
 
 // 型エラーになるべきプログラム(メッセージに含まれるべき文字列)
+const stops = require('./test-new.js').stops;
 const bad = [
   ...require('./test-new.js').bad,
   ['数値に文字列', 'let x: number = "a"', 'number 型が必要ですが、string 型'],
@@ -107,6 +108,15 @@ print(show(await api.get<User>("/slow", { timeoutMs: 50 })))`, 'OK 太郎\nNG 20
     } catch (e) {
       fail++;
       console.log(`✗ [OK] ${name}: ${e.message}`);
+    }
+  }
+  for (const [name, src, want] of stops || []) {
+    try {
+      const got = await run(compile(src));
+      fail++; console.log(`✗ [止まる] ${name}: 止まらなかった(出力 ${JSON.stringify(got)})`);
+    } catch (e) {
+      if (String(e && e.message).includes(want) && e.loc) pass++;
+      else { fail++; console.log(`✗ [止まる] ${name}: ${e && e.message}`); }
     }
   }
   for (const [name, src, want] of bad) {

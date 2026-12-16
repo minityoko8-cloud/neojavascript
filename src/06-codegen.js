@@ -304,7 +304,7 @@ function genExprInner(e, ind) {
     case 'Is': return `__is(${schemaOf(e.t)}, ${genExpr(e.expr, ind)})`;
     case 'As': return genExpr(e.expr, ind);
     case 'Await': return `await ${wrap(e.arg, [...PAREN_IN_BINARY, 'Unary'], ind)}`;
-    case 'Try': return `__try(${genExpr(e.arg, ind)})`;
+    case 'Try': return e._top ? `__tryTop(${genExpr(e.arg, ind)}, ${JSON.stringify(loc(e))})` : `__try(${genExpr(e.arg, ind)})`;
     case 'NonNull': return `__nn(${genExpr(e.arg, ind)})`;
   }
   throw new Error(`未対応の式: ${e.type}`);
@@ -464,6 +464,16 @@ class __Early { constructor(value) { this.value = value; } }
 const __try = (r) => {
   if (r === null || r === undefined) throw new __Early(null);
   if (typeof r === 'object' && typeof r.ok === 'boolean') { if (r.ok) return r.value; throw new __Early(r); }
+  return r;
+};
+// 関数の外の ?: Err や null なら、場所つきでプログラムを止める
+class __TryError extends Error { constructor(msg, loc) { super(msg); this.loc = loc; } }
+const __tryTop = (r, loc) => {
+  if (r === null || r === undefined) throw new __TryError('? を付けた値が null だったので止めました', loc);
+  if (typeof r === 'object' && typeof r.ok === 'boolean') {
+    if (r.ok) return r.value;
+    throw new __TryError('? を付けた値がエラーだったので止めました: ' + (typeof r.error === 'string' ? r.error : __show(r.error)), loc);
+  }
   return r;
 };
 const __nn = (x) => { if (x === null || x === undefined) throw new Error('! を付けた値が null でした'); return x; };

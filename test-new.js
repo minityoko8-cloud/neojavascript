@@ -128,7 +128,8 @@ const bad = [
   ['範囲外かもしれない値のプロパティ', 'let xs = ["a"]\nprint(xs[0].length)', 'null かもしれない'],
   // ── Result と ? ──
   ['? の型が合わない', 'fn f(): Result<number, string> = Ok(1)\nfn g(): number {\n  let x = f()?\n  x\n}', '関数の戻り値の型 number に合いません'],
-  ['? を関数の外で', 'let r: Result<number, string> = Ok(1)\nlet v = r?', '関数の中でしか'],
+  ['? を数値に', 'let v = 3?', 'Result 型か、null になりうる値'],
+  ['関数の外の ? の型', 'let r: Result<number, string> = Ok(1)\nlet v: string = r?', 'string 型が必要ですが、number 型'],
   ['? を普通の値に', 'fn f(x: number): number = x?', 'Result 型か、null になりうる値'],
   ['validate に型がない', 'let x = validate(1)', '確かめたい型を'],
   // ── async ──
@@ -147,7 +148,18 @@ const bad = [
   ['declare module に無い名前', 'declare module "m" { fn a(): number }\nimport { b } from "m"', '"m" には b がありません'],
 ];
 
-module.exports = { ok, bad };
+// 関数の外の ?
+ok.push(
+  ['関数の外の ?(成功)', 'type User = { name: string, password: secret<string> }\nlet user = parse<User>(\'{"name":"Taro","password":"x"}\')?\nprint(user.name, user)', 'Taro { name: \'Taro\', password: [SECRET] }'],
+  ['関数の外の ?(null を外す)', 'let xs = [1, 2, 3]\nlet n: number = xs.find(x => x > 1)?\nprint(n + 1)', '3'],
+);
+// 実行すると止まるもの: [名前, ソース, エラーメッセージに含まれる文字列]
+const stops = [
+  ['関数の外の ? が Err', 'let r: Result<number, string> = Err("だめ")\nlet v = r?\nprint("ここには来ない")', 'エラーだったので止めました: だめ'],
+  ['関数の外の ? が null', 'let n = [1].find(x => x > 5)?\nprint(n)', 'null だったので止めました'],
+];
+
+module.exports = { ok, bad, stops };
 
 // ── 第3弾:開発を便利にする機能 ──
 ok.push(
