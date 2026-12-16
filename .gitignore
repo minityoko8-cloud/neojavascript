@@ -1,0 +1,8 @@
+node_modules/
+*.vsix
+*.log
+.DS_Store
+coverage/
+
+# build.js が neojs.js をコピーして作るもの
+editors/vscode/neojs.js

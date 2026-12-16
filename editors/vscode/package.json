@@ -1,0 +1,37 @@
+{
+  "name": "neojavascript",
+  "displayName": "NeoJavascript",
+  "description": "NeoJavascript の型エラー表示・補完・ホバー・定義へジャンプ・名前変更・クイックフィックス・整形",
+  "version": "0.2.0",
+  "publisher": "neojavascript",
+  "license": "Apache-2.0",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Linters", "Formatters"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "neojs",
+        "aliases": ["NeoJavascript", "neojs"],
+        "extensions": [".njs"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "neojs", "scopeName": "source.neojs", "path": "./syntaxes/neojs.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "NeoJavascript",
+      "properties": {
+        "neojs.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "neojs.js の場所。空なら拡張に入っているものを使います。"
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

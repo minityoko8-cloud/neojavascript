@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeoJavascript プレイグラウンド</title>
+<meta name="claude:search" content="自作言語 NeoJavascript のブラウザ用プレイグラウンド。左のエディタにコードを書くと、静的型チェックの結果が波線で示され、JavaScript に変換して実行されます。テストの実行、整形、カーソル位置の型表示もできます。判別可能な Union 型、網羅性チェック、型ガード、Result 型、async/await などのサンプルがあり、エラーの修正候補をボタンで適用できます。オンラインのトランスパイラ実行環境、REPL のような画面です。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* VOICE work: a developer's tool, dense and exact
+   IDEA a newspaper proof desk: copy on the left, the set version and the press output on the right
+   PICTURE the live editor and its two outputs, filling the first screen
+   COLOUR pale pink ground, ink, teal for language keywords and the run action, claret for strings and errors
+   TYPE Libre Franklin 800 titles + Libre Franklin; JetBrains Mono for code
+   LAYOUT laptop: editor left over two rows, JS and console stacked right; phone: title, editor, JS, console */
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--ink:light-dark(#1a1817,#f3e6e1);--paper:light-dark(#fffaf8,#241b18);--line:light-dark(#ecc6bb,#41322c);--mute:light-dark(#7d625b,#a8958e);--teal:light-dark(#0d7680,#5cc0c8);--claret:light-dark(#990f3d,#ff86a6);--num:light-dark(#8a4d00,#e8b56e);--code:14px/1.6 "JetBrains Mono",ui-monospace,Menlo,Consolas,"Hiragino Sans","Noto Sans JP",monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Libre Franklin","Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(18px,3vw,36px);padding-inline:max(3vw,16px)}
+button,select,label.chk{font:600 15px/1 "Libre Franklin","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--paper);color:var(--ink);padding:0 14px;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+button:hover,select:hover,label.chk:hover{border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:12px 24px;max-width:1480px;margin:0 auto 16px}
+h1{font-weight:800;font-size:clamp(30px,4vw,44px);line-height:1.05;letter-spacing:-.02em;margin:0}
+.sub{margin:6px 0 0;color:var(--mute)}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#run{background:var(--teal);border-color:var(--teal);color:#fff}
+#run:hover{filter:brightness(1.1)}
+.kbd{font-size:12px;font-weight:400;opacity:.85}
+.chk input{width:18px;height:18px;accent-color:var(--teal);margin:0}
+</style>
+<header class="band" style="padding-bottom:0">
+  <div class="top">
+    <div>
+      <h1>NeoJavascript プレイグラウンド</h1>
+      <p class="sub">静的型チェックつき。書いている途中で型の間違いを見つけ、JavaScript に変換して実行します。</p>
+    </div>
+    <div class="ctl">
+      <select id="preset" aria-label="サンプルを選ぶ"></select>
+      <label class="chk"><input type="checkbox" id="auto" checked> 自動実行</label>
+      <button id="run" type="button">▶ 実行 <span class="kbd">Ctrl+Enter</span></button>
+    </div>
+  </div>
+</header>
+
+<style>
+.work{max-width:1480px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,.75fr);gap:12px;height:clamp(540px,calc(100svh - 150px),900px)}
+.pane{display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.pane.src{grid-row:1/3;grid-template-rows:auto minmax(0,1fr) auto auto}
+.tip{border-top:1px solid var(--line);padding:6px 16px;font:13px/1.5 "JetBrains Mono",ui-monospace,monospace;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tip:empty{display:none}
+.tip b{color:var(--teal);font-weight:600}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px 6px 16px;border-bottom:1px solid var(--line);min-height:48px}
+.bar h2{font-size:15px;font-weight:800;margin:0}
+.bar .meta{display:flex;align-items:center;gap:8px;color:var(--mute);font-size:13px;flex-wrap:wrap;justify-content:end}
+.bar button,.bar label.chk{min-height:36px;font-size:13px;padding:0 10px}
+.ok{color:var(--teal);font-weight:600}
+.bad{color:var(--claret);font-weight:600}
+.ed{display:grid;grid-template-columns:auto minmax(0,1fr);overflow:hidden}
+.gut{margin:0;padding:14px 10px 14px 14px;text-align:right;color:var(--mute);font:var(--code);white-space:pre;user-select:none;overflow:hidden;border-right:1px solid var(--line);min-width:3.2em}
+.gut b{color:#fff;background:var(--claret);border-radius:4px;padding:0 4px;font-weight:600}
+.area{position:relative;overflow:hidden}
+.area pre,.area textarea{position:absolute;inset:0;margin:0;padding:14px 16px 40px;font:var(--code);white-space:pre;tab-size:2;border:0;letter-spacing:0;word-spacing:0}
+.area pre{overflow:hidden;pointer-events:none}
+#ul{color:transparent}
+.sw{text-decoration:underline wavy var(--num);text-decoration-skip-ink:none;text-underline-offset:4px;background:color-mix(in srgb,var(--num) 12%,transparent);border-radius:2px}
+.sq{text-decoration:underline wavy var(--claret);text-decoration-skip-ink:none;text-underline-offset:4px;background:color-mix(in srgb,var(--claret) 12%,transparent);border-radius:2px}
+.area textarea{overflow:auto;color:transparent;caret-color:var(--ink);background:transparent;resize:none;outline:none;width:100%;height:100%}
+.area textarea::selection{background:color-mix(in srgb,var(--teal) 30%,transparent);color:transparent}
+.out{margin:0;padding:14px 16px;font:var(--code);white-space:pre;overflow:auto;tab-size:2}
+.out.stale{opacity:.45}
+.k{color:var(--teal);font-weight:600}
+.s{color:var(--claret)}
+.n{color:var(--num)}
+.t{color:var(--teal);font-style:italic}
+.c{color:var(--mute);font-style:italic}
+.errs{border-top:1px solid var(--line);background:color-mix(in srgb,var(--claret) 8%,var(--paper));max-height:12.5em;overflow:auto;padding:6px 0}
+.errs:empty{display:none}
+.eh{padding:4px 16px 6px;color:var(--claret);font-weight:800;font-size:14px}
+.ei{padding:4px 16px 6px}
+.ei.cur{background:color-mix(in srgb,var(--claret) 12%,transparent)}
+.ei .go{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;width:100%;min-height:32px;border:0;border-radius:6px;background:transparent;text-align:left;padding:4px 0;font:13.5px/1.5 "Libre Franklin","Hiragino Sans","Noto Sans JP",sans-serif;color:var(--ink);align-items:start}
+.ei .go:hover{text-decoration:underline}
+.ei .pos{font:600 12.5px/1.6 "JetBrains Mono",ui-monospace,monospace;color:var(--claret);white-space:nowrap}
+.ei.warn .pos{color:var(--num)}
+.ei .why{margin:0 0 4px;padding-left:4.2em;font-size:13px;color:var(--mute)}
+.ei .fx{display:flex;flex-wrap:wrap;gap:6px;padding-left:4.2em;margin:2px 0 4px}
+.ei .fx button{min-height:30px;font:500 12.5px/1.3 "JetBrains Mono",ui-monospace,monospace;padding:4px 10px;border-color:color-mix(in srgb,var(--teal) 50%,var(--line));color:var(--teal);max-width:100%;overflow-wrap:anywhere;text-align:left}
+.ei .fx button:hover{background:color-mix(in srgb,var(--teal) 10%,var(--paper));border-color:var(--teal)}
+.ei .fx span{font-size:12.5px;color:var(--mute);align-self:center}
+.gut i{color:#1a1817;background:var(--num);border-radius:4px;padding:0 4px;font-style:normal;font-weight:600}
+#con{white-space:pre-wrap;overflow-wrap:anywhere}
+#con .l{padding:2px 0;border-bottom:1px dashed color-mix(in srgb,var(--line) 70%,transparent)}
+#con .e{color:var(--claret)}
+#con .i{color:var(--mute);font-style:italic}
+@media (max-width:760px){
+.work{grid-template-columns:minmax(0,1fr);grid-template-rows:62svh 340px 240px;height:auto}
+.pane.src{grid-row:auto}
+.area pre,.area textarea,.gut,.out{font-size:16px}
+}
+</style>
+<main class="band" style="padding-top:0">
+  <div class="work">
+    <section class="pane src" aria-label="NeoJavascript のコード">
+      <div class="bar"><h2>NeoJavascript</h2><div class="meta"><span id="stat"></span><button id="fmt" type="button" title="インデントと空白をそろえる">整形</button><button id="test" type="button" title="test &quot;...&quot; { } を実行">テスト</button><button id="reset" type="button" title="サンプルの最初の状態に戻す">元に戻す</button></div></div>
+      <div class="ed">
+        <div class="gut" id="gut" aria-hidden="true">1</div>
+        <div class="area">
+          <pre id="hl" aria-hidden="true"></pre>
+          <pre id="ul" aria-hidden="true"></pre>
+          <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="ソースコード"></textarea>
+        </div>
+      </div>
+      <div class="tip" id="tip" aria-live="polite"></div>
+      <div class="errs" id="errs" role="status"></div>
+    </section>
+    <section class="pane" aria-label="変換後の JavaScript">
+      <div class="bar"><h2>JavaScript</h2><div class="meta"><label class="chk"><input type="checkbox" id="lib"> 標準ライブラリも表示</label><button id="copy" type="button">コピー</button></div></div>
+      <pre class="out" id="js"></pre>
+    </section>
+    <section class="pane" aria-label="実行結果">
+      <div class="bar"><h2>実行結果</h2><div class="meta"><span id="rstat"></span><button id="clear" type="button">消去</button></div></div>
+      <div class="out" id="con"></div>
+    </section>
+  </div>
+</main>
+
+<style>
+.ref{max-width:1480px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:24px 40px;align-items:start}
+.ref h2{font-size:clamp(24px,3vw,32px);line-height:1.05;letter-spacing:-.02em;font-weight:800;margin:0 0 10px}
+.ref p{margin:0 0 10px;max-width:60ch}
+table{border-collapse:collapse;width:100%;background:var(--paper);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:9px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+td code{font:13.5px/1.5 "JetBrains Mono",ui-monospace,monospace;white-space:pre}
+td:last-child{color:var(--mute)}
+@media (max-width:760px){.ref{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band">
+  <div class="ref">
+    <div>
+      <h2>文法の早見表</h2>
+      <p>JavaScript をベースに、静的型付けと省略記法を足した言語です。セミコロンは省略でき、関数や分岐の最後の式がそのまま戻り値になります。</p>
+      <p>型は書かなくても使い方から推論されます。文字列の場所に数値を入れる、プロパティ名を打ち間違える、null かもしれない値をそのまま使う、といった間違いは実行前に見つかり、エディタに波線で表示されます。エラー一覧をクリックするとその場所に移動します。</p>
+      <p>エラーの「修正」ボタンを押すと、その場で書き換えます(Ctrl+Z で戻せます)。黄色の波線は警告で、実行はできます。カーソルを名前に合わせると、エディタの下にその型が出ます。</p>
+      <p>if や while の条件には boolean しか書けません。無限ループは 3 秒で自動停止します。import と declare module はコマンド版(node neojs.js)で使えます。</p>
+    </div>
+    <div class="scroll" style="overflow-x:auto">
+      <table>
+        <thead><tr><th>NeoJavascript</th><th>意味</th></tr></thead>
+        <tbody id="cheat"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<script type="text/plain" id="ex-ようこそ">// NeoJavascript へようこそ。自由に書き換えてみてください。
+// 型の間違いは、書いている途中に波線で教えてくれます。
+
+type User = {
+  readonly id: number   // readonly: あとから変更できない
+  name: string
+  age: number
+  email?: string        // ? を付けると省略できる
+}
+
+fn 紹介(u: User): string = "{u.name}さん({u.age}歳)"
+
+let taro: User = { id: 1, name: "太郎", age: 20 }
+print(紹介(taro))
+print(taro.email ?? "メール未登録")   // null 安全
+
+// when: 条件で値を選ぶ
+let 区分 = when {
+  taro.age < 13 => "子ども"
+  taro.age < 20 => "10代"
+  else => "大人"
+}
+print("区分: {区分}")
+
+// パイプ。x の型も推論される
+let 偶数の二乗 = 1..=10
+  |> filter(x => x % 2 == 0)
+  |> map(x => x ** 2)
+print(偶数の二乗, "最後: {偶数の二乗[-1]}", "途中: {偶数の二乗[1..3]}")
+
+// 複数行の文字列(インデントは自動で取り除かれる)
+let カード = """
+  ┌──────────┐
+  │ {taro.name} │
+  └──────────┘
+"""
+print(カード)
+
+// ↓ 試しに 20 を "20" に、name を nmae に変えてみてください
+let jiro: User = { id: 2, name: "次郎", age: 20 }
+print(紹介(jiro))
+</script>
+<script type="text/plain" id="ex-型チェック">// よくある間違いを、実行する前に見つけます。
+// エラー一覧の「修正」ボタンを押すと、その場で直せます。
+
+type 商品 = { readonly id: number, 名前: string, 値段: number }
+
+fn 税込(値段: number): number = 値段 * 1.1
+
+let 入力 = "120"
+print(税込(入力))                      // 文字列を数値の場所に
+
+let メロン: 商品 = { id: 1, 名前: "メロン", 値段: 1200 }
+print(メロン.値だん)                    // プロパティ名の打ち間違い
+メロン.id = 2                           // readonly の変更
+
+let 一覧 = [メロン]
+print(一覧[5].名前)                     // 範囲外かもしれない
+
+let 見つかった = 一覧.find(p => p.値段 > 100)
+print(見つかった.名前)                  // null かもしれない
+
+type 状態 = "待ち" | "処理中" | "完了"
+fn 表示(s: 状態): string = match s {   // 分岐が足りない
+  "待ち" => "⏳"
+  "処理中" => "⚙️"
+}
+
+let 個数 = 3
+if 個数 == "3" { print("3個") }        // 常に false になる比較
+print(合計金額)                         // 定義されていない
+</script>
+<script type="text/plain" id="ex-判別Union">// 判別可能な Union 型と、網羅性チェックつきの match
+
+type Shape =
+  | { kind: "circle", r: number }
+  | { kind: "rect", w: number, h: number }
+  | { kind: "triangle", base: number, height: number }
+
+fn 面積(s: Shape): number = match s {
+  { kind: "circle", r } => r * r * 3.14
+  { kind: "rect", w, h } => w * h
+  { kind: "triangle", base, height } => base * height / 2
+}
+// ↑ triangle の行を消すと「不足しているケース」が出ます
+
+let 図形: Shape[] = [
+  { kind: "circle", r: 1 }
+  { kind: "rect", w: 2, h: 3 }
+  { kind: "triangle", base: 4, height: 5 }
+]
+for s in 図形 {
+  print("{s.kind}: {面積(s).toFixed(2)}")
+}
+
+// オブジェクトの形と値を同時に調べる + ガード
+type 人 = { name: string, age: number }
+fn 年代(p: 人): string = match p {
+  { name, age: 20..=29 } => "{name}さんは20代"
+  { name, age: 30..=39 } => "{name}さんは30代"
+  { name, age } if age >= 60 => "{name}さんはシニア"
+  _ => "その他"
+}
+print(年代({ name: "太郎", age: 25 }), 年代({ name: "花子", age: 70 }))
+
+// enum も網羅性チェックの対象
+enum Color { Red, Green, Blue }
+fn 和名(c: Color) = match c {
+  Color.Red => "赤"
+  Color.Green => "緑"
+  Color.Blue => "青"
+}
+print(和名(Color.Green))
+</script>
+<script type="text/plain" id="ex-型ガード">// 型ガード: 条件で型を絞り込む
+
+// is で型を確かめると、if の中ではその型として使える
+fn 長さ(v: number | string): number {
+  if v is string { return v.length }
+  v                      // ここでは number だとわかっている
+}
+print(長さ("hello"), 長さ(42))
+
+// null チェックの後は、null ではないと分かる
+fn 頭文字(name: string?): string {
+  if name == null { return "?" }
+  name.slice(0, 1)
+}
+print(頭文字("太郎"), 頭文字(null))
+
+// 判別子を比べると、その種類に絞り込まれる
+type 結果 = { ok: true, data: string } | { ok: false, reason: string }
+fn 説明(r: 結果): string {
+  if r.ok == true { return "成功: {r.data}" }
+  "失敗: {r.reason}"
+}
+print(説明({ ok: true, data: "保存しました" }))
+
+// 外から来たデータ(JSON)は unknown 型。確かめるまで使えない
+type 設定 = { theme: "light" | "dark", size: number }
+let 生データ = JSON.parse('{"theme":"dark","size":14}')
+
+if 生データ is 設定 {
+  print("テーマ: {生データ.theme}, 文字サイズ: {生データ.size}")
+}
+
+// validate<型>() は、どこが違うかまで教えてくれる
+let 検証 = validate<設定>(JSON.parse('{"theme":"blue","size":"14"}'))
+print(match 検証 {
+  Ok(s) => "OK: {s.theme}"
+  Err(e) => "NG: {e}"
+})
+</script>
+<script type="text/plain" id="ex-Result">// Result 型と ? 演算子: エラーを戻り値として扱う
+
+fn 年齢を読む(text: string): Result<number, string> {
+  let age = parseInt(text)
+  if isNaN(age) { return Err("「{text}」は数字ではありません") }
+  if age < 0 { return Err("年齢が負の数です") }
+  Ok(age)
+}
+
+// ? はエラーなら呼び出し元にそのまま返し、成功なら中身を取り出す
+fn 来年の年齢(text: string): Result<number, string> {
+  let age = 年齢を読む(text)?
+  Ok(age + 1)
+}
+
+for 入力 in ["20", "abc", "-3"] {
+  let 表示 = match 来年の年齢(入力) {
+    Ok(n) => "来年は {n} 歳"
+    Err(e) => "エラー: {e}"
+  }
+  print(表示)
+}
+
+// JSON を型つきで読み込む
+type 注文 = { 品名: string, 個数: number }
+fn 合計個数(json: string): Result<number, string> {
+  let 注文一覧 = parse<注文[]>(json)?
+  Ok(注文一覧 |> map(x => x.個数) |> sum())
+}
+print(合計個数('[{"品名":"りんご","個数":3},{"品名":"みかん","個数":5}]'))
+print(合計個数('[{"品名":"りんご","個数":"3"}]'))
+</script>
+<script type="text/plain" id="ex-非同期">// async / await: 非同期処理も型で守る
+
+type 天気 = { 都市: string, 気温: number }
+
+async fn 天気を取得(都市: string): Promise<天気> {
+  await sleep(300)                    // 通信のかわり
+  let 気温 = match 都市 { "東京" => 18, "大阪" => 21, _ => 9 }
+  { 都市, 気温 }
+}
+
+async fn 報告(都市一覧: string[]): Promise<void> {
+  defer print("--- 報告おわり ---")  // 関数を抜けるときに必ず実行
+  // 3つ同時に取得して、全部そろうまで待つ
+  let 結果 = await Promise.all(都市一覧 |> map(c => 天気を取得(c)))
+  for w in 結果 {
+    print("{w.都市}: {w.気温}℃")
+  }
+}
+
+print("取得中…")
+await 報告(["東京", "大阪", "札幌"])
+
+// ↓ await を消すと「Promise<天気> 型になっています」と教えてくれます
+let 東京: 天気 = await 天気を取得("東京")
+print("東京は {東京.気温}℃")
+</script>
+<script type="text/plain" id="ex-データ処理">// 型付きのデータ処理
+
+type 商品 = {
+  名前: string
+  値段: number
+  個数: number
+  メモ?: string
+}
+
+let 商品リスト: readonly 商品[] = [
+  { 名前: "りんご", 値段: 120, 個数: 3 }
+  { 名前: "みかん", 値段: 80, 個数: 10, メモ: "特売" }
+  { 名前: "メロン", 値段: 1_200, 個数: 1 }
+]
+
+fn 小計(p: 商品) = p.値段 * p.個数
+
+for i, p in 商品リスト {
+  print("{i + 1}. {p.名前} × {p.個数} = {小計(p)}円 {p.メモ ?? ""}")
+}
+
+let 合計 = 商品リスト |> map(小計) |> sum()
+print("合計: {合計}円")
+
+// readonly な配列は並べ替えられないので、コピーしてから
+let 高い順 = [...商品リスト]
+高い順.sort((a, b) => b.値段 - a.値段)
+print("一番高い: {高い順[0]?.名前 ?? "なし"}")
+
+// 分割代入(初期値と残り)
+let { 名前, メモ = "メモなし", ...残り } = 商品リスト[0]!
+print(名前, メモ, 残り)
+
+fn 平均(...nums: number[]) = sum(nums) / nums.length
+print("値段の平均: {平均(120, 80, 1200).toFixed(1)}円")
+</script>
+
+<script type="text/plain" id="ex-テストとdbg">// test "名前" { ... } で、このファイルのテストを書けます。
+// 「テスト」ボタン(またはコマンドで node neojs.js ファイル --test)で実行します。
+
+/// 税込みの値段(小数点以下は切り捨て)
+fn 税込(値段: number): number = Math.floor(値段 * 1.1)
+
+@derive(Debug, Equal)
+type 商品 = { 名前: string, 値段: number }
+
+test "税込みの計算" {
+  assertEqual(税込(100), 110)
+  assertEqual(税込(99), 108)
+}
+
+test "with で値段だけ変える" {
+  let a: 商品 = { 名前: "りんご", 値段: 100 }
+  let b = a with { 値段: 税込(a.値段) }
+  assertEqual(b.値段, 110)
+  assert(!a.equals(b), "元の商品は変わらない")
+}
+
+test "わざと失敗するテスト" {
+  assertEqual([1, 2, 3] |> map(x => x * 2), [2, 4, 5])
+}
+
+// 実行ボタンでは、ここが動きます(テストのときは、一番外側の print などは動きません)。
+// dbg() は値をそのまま返すので、パイプの途中に挟めます。
+print("合計: {[120, 80, 1200] |> map(税込) |> dbg() |> sum()}円")
+</script>
+<script type="text/plain" id="ex-便利機能">// 毎日使うと便利な機能
+
+// ── with: 元を変えずに、一部だけ変えたコピー ──
+@derive(Debug, Clone, Equal)
+type User = {
+  readonly id: number
+  name: string
+  profile: { city: string, lang: string }
+}
+let taro: User = { id: 1, name: "太郎", profile: { city: "大阪", lang: "ja" } }
+let moved = taro with { profile.city: "東京" }
+print(taro.debug())
+print(moved.debug())
+print("同じ人?", taro.equals(moved))
+
+// ── html: 埋め込んだ値は自動でエスケープ(タグの閉じ忘れもエラーに)──
+let 入力 = "<img src=x onerror=alert(1)>"
+let 一覧 = html"""
+  <ul>
+    <li>{入力}</li>
+    {["a", "b"] |> map(x => html"<li>{x}</li>")}
+  </ul>
+"""
+print(一覧)
+
+// ── sql: 値はパラメータになるので、SQL インジェクションを防げる ──
+let q = sql"SELECT * FROM users WHERE name = {入力} AND city IN ({["大阪", "東京"]})"
+print(q.text, q.values)
+
+// ── env: 環境変数を型つきで読む(ここでは初期値が使われます)──
+let 設定 = env({
+  PORT: number = 3000
+  MODE: "development" | "production" = "development"
+  API_KEY: string?
+})
+print("ポート {設定.PORT}、モード {設定.MODE}、キー {設定.API_KEY ?? "未設定"}")
+
+// ── 非同期: 並列・タイムアウト・リトライ ──
+async fn 取得(名前: string, ms: number): Promise<string> {
+  await sleep(ms)
+  "{名前}のデータ"
+}
+let 結果 = await parallel({ ユーザー: 取得("ユーザー", 100), 記事: 取得("記事", 150) })
+print(結果.ユーザー, 結果.記事)
+
+let 遅い = await catchingAsync(() => timeout(取得("遅い", 500), 200))
+print(match 遅い { Ok(v) => v, Err(e) => "失敗: {e}" })
+
+let 回数 = 0
+let 成功 = await retry(3, async () => {
+  回数 += 1
+  if 回数 < 3 { throw Error("{回数}回目は失敗") }
+  "{回数}回目で成功"
+})
+print(成功)
+</script>
+
+<script type="text/plain" id="ex-安全機能">// NeoJavascript の安全性の5つの柱
+//   型安全性・データ安全性・状態の安全性・セキュリティ・実行の安全性
+
+// ── secret<T>: 機密情報はログにも画面にも出ない ──
+type User = {
+  name: string
+  password: secret<string>
+}
+let taro: User = { name: "太郎", password: "hunter2" }
+print(taro)                                   // password は [SECRET]
+print("ハッシュ: {hash(taro.password).slice(0, 16)}…")
+unsafe {
+  // 中身を取り出すのは unsafe { } の中だけ
+  print("文字数: {reveal(taro.password).length}")
+}
+
+// ── untrusted<T>: 外から来た値は、検証するまで使えない ──
+let 入力: untrusted<string> = JSON.parse('"<b>山田</b>"')
+print(html"<p>{入力}</p>")                    // html の中は自動でエスケープ
+let 名前 = match validate<string>(入力) {
+  Ok(v) => v
+  Err(_) => "名無し"
+}
+print("検証済み: {名前.length} 文字")
+
+// ── frozen と track: 意図しない変更を防ぎ、変更は記録する ──
+let 設定 = frozen { db: { host: "localhost", port: 5432 } }
+let 本番 = 設定 with { db.host: "db.example.com" }
+print(設定.db.host, "→", 本番.db.host)
+
+let 会員 = { name: "太郎", age: 20, city: "東京" }
+let 結果 = track 会員 with { age: 21, city: "大阪" }
+print(showChanges(結果.changes))
+print("元に戻す:", applyChanges(結果.value, 結果.changes, "undo"))
+
+// ── limit: 無限ループや重すぎる処理を止める ──
+let 計算 = catching(() => limit { iterations: 10000, time: 1000 } {
+  let n = 0
+  while true { n += 1 }
+  n
+})
+print(match 計算 { Ok(n) => "{n}", Err(e) => "止めました: {e}" })
+
+// ── sql: 値は必ずパラメータに。文字列で組み立てると警告 ──
+let id = 42
+let q = sql"SELECT * FROM users WHERE id = {id}"
+print(q.text, q.values)
+</script>
+<script type="text/plain" id="ex-権限と時間">// 危険なことをするには、明示的な理由と許可が必要
+// ファイルの先頭に // neojs: secure と書くと、権限のチェックが厳しくなります
+
+// ── 権限(capability)──
+// このファイルが使ってよい権限と、その範囲
+capability Network { hosts: ["api.example.com"] }
+
+// 関数は、使う権限を requires で宣言する
+fn 取得(path: string): Promise<any> requires Network = fetch("https://api.example.com{path}")
+
+// requires のない関数から 取得() を呼ぶと、エラーになります(secure のとき)
+
+// ── 時間の型: 秒とミリ秒、数値と時間を取り違えない ──
+let 有効期間 = 30.minutes
+let 待ち時間 = 1.5.seconds + 250.ms
+print("有効期間 {有効期間.toMinutes()} 分、待ち時間 {待ち時間.toSeconds()} 秒")
+print("30分は 10秒 の {有効期間 / 10.seconds} 倍")
+// let だめ = 5 + 2.seconds   ← number と Duration は足せない
+
+// ── Typestate: 状態を型で表す ──
+type 接続<S> = { host: string }
+fn 開く(c: 接続<"閉">): 接続<"開"> = { host: c.host }
+fn 送る(c: 接続<"開">, データ: string) = "{c.host} へ送信: {データ}"
+let c: 接続<"閉"> = { host: "db.local" }
+print(送る(開く(c), "hello"))
+// 送る(c, "hello")   ← 閉じた接続には送れない(コンパイルエラー)
+
+// ── 注釈 ──
+@pure                       // 副作用がない(出力・外の変数の書き換え・権限を使う処理は不可)
+fn 税込(値段: number): number = Math.floor(値段 * 1.1)
+
+@mustUse                    // 戻り値を捨てるとエラー
+fn 検証(x: number): Result<number, string> = if x >= 0 { Ok(x) } else { Err("負の数") }
+
+print(税込(1000), 検証(5))
+</script>
+<script>
+/*@@NEOJS@@*/
+</script>
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const src = $('src'), hl = $('hl'), ul = $('ul'), gut = $('gut'), jsOut = $('js'), con = $('con'), errs = $('errs');
+const KEY = 'neojs-playground-v1';
+
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// ── シンタックスハイライト ──
+const KW = new Set(['capability','requires','deny','test','with','unsafe','frozen','track','limit','using','type','let','const','fn','async','await','defer','enum','import','export','from','declare','when','is','as','readonly','return','if','else','while','for','in','match','true','false','null','break','continue','function','of','new','throw','undefined','var','this']);
+const TYPES = new Set(['number','string','boolean','any','void','unknown','never','Promise','Result','secret','untrusted','Duration','Instant']);
+const TOK = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?)|(\b\d[\d_]*(?:\.\d+)?\b)|([\p{L}_$][\p{L}\p{N}_$]*)/gu;
+function highlight(code) {
+  let out = '', last = 0;
+  for (const m of code.matchAll(TOK)) {
+    out += esc(code.slice(last, m.index));
+    const [w, com, str, num, id] = m;
+    if (com) out += `<span class="c">${esc(w)}</span>`;
+    else if (str) out += `<span class="s">${esc(w)}</span>`;
+    else if (num) out += `<span class="n">${esc(w)}</span>`;
+    else if (KW.has(id)) out += `<span class="k">${esc(w)}</span>`;
+    else if (TYPES.has(id) || /^[A-Z]$/.test(id)) out += `<span class="t">${esc(w)}</span>`;
+    else out += esc(w);
+    last = m.index + w.length;
+  }
+  return out + esc(code.slice(last));
+}
+
+// ── 値の表示(Node.js の console.log 風)──
+function fmtVal(v, top, depth) {
+  depth = depth || 0;
+  if (v && typeof v === 'object' && v.constructor && v.constructor.name === '__Secret') return '[SECRET]';
+  if (typeof v === 'string') return top ? v : JSON.stringify(v);
+  if (v === null) return 'null';
+  if (v === undefined) return 'undefined';
+  if (typeof v === 'function') return '[関数 ' + (v.name || '無名') + ']';
+  if (v instanceof Error) return v.name + ': ' + v.message;
+  if (depth > 4) return '…';
+  if (Array.isArray(v)) return v.length ? '[ ' + v.map((x) => fmtVal(x, false, depth + 1)).join(', ') + ' ]' : '[]';
+  if (v instanceof Map) return 'Map { ' + [...v].map(([k, x]) => fmtVal(k, false, depth + 1) + ' => ' + fmtVal(x, false, depth + 1)).join(', ') + ' }';
+  if (typeof v === 'object') {
+    const ks = Object.keys(v);
+    return ks.length ? '{ ' + ks.map((k) => k + ': ' + fmtVal(v[k], false, depth + 1)).join(', ') + ' }' : '{}';
+  }
+  return String(v);
+}
+
+// ── 実行(Web Worker の中で。無限ループは 3 秒で止める)──
+function workerMain() {
+  const send = (t) => (...a) => postMessage({ t, s: a.map((x) => fmtVal(x, true)).join(' ') });
+  const fake = { log: send('log'), info: send('log'), warn: send('err'), error: send('err') };
+  self.onunhandledrejection = (e) => postMessage({ t: 'err', s: fmtVal(e.reason, true) });
+  onmessage = async (e) => {
+    try { new Function('console', 'require', e.data)(fake, undefined); }
+    catch (err) { postMessage({ t: 'err', s: fmtVal(err, true) }); }
+    postMessage({ t: 'sync' });   // 同期の部分が終わった(無限ループではない)
+    if (self.__neoMain) {
+      try { await self.__neoMain; } catch (err) { postMessage({ t: 'err', s: fmtVal(err, true) }); }
+    }
+    postMessage({ t: 'done' });
+  };
+}
+const workerSrc = fmtVal.toString() + '\n(' + workerMain.toString() + ')();';
+let worker = null, timer = null, runStart = 0;
+
+function addLine(text, cls) {
+  const d = document.createElement('div');
+  d.className = 'l' + (cls ? ' ' + cls : '');
+  d.textContent = text;
+  con.appendChild(d);
+  con.scrollTop = con.scrollHeight;
+}
+
+function execute(code) {
+  if (worker) worker.terminate();
+  clearTimeout(timer);
+  con.textContent = '';
+  $('rstat').textContent = '実行中…';
+  runStart = performance.now();
+  try {
+    worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' })));
+  } catch (e) {
+    worker = null;
+  }
+  if (!worker) {   // Worker が使えない環境ではページ内で実行
+    const send = (cls) => (...a) => addLine(a.map((x) => fmtVal(x, true)).join(' '), cls);
+    try { new Function('console', code)({ log: send(''), info: send(''), warn: send('e'), error: send('e') }); }
+    catch (err) { addLine(fmtVal(err, true), 'e'); }
+    finish();
+    return;
+  }
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.t === 'log') addLine(m.s, '');
+    else if (m.t === 'err') addLine(m.s, 'e');
+    else if (m.t === 'sync') {
+      // 非同期の処理は 15 秒まで待つ
+      clearTimeout(timer);
+      timer = setTimeout(() => { worker.terminate(); worker = null; addLine('15 秒たっても非同期の処理が終わらないので停止しました', 'e'); $('rstat').innerHTML = '<span class="bad">停止</span>'; }, 15000);
+      $('rstat').textContent = '非同期の処理を待っています…';
+    }
+    else if (m.t === 'done') finish();
+  };
+  worker.onerror = (e) => { e.preventDefault(); addLine(e.message || '実行エラー', 'e'); finish(); };
+  worker.postMessage(code);
+  timer = setTimeout(() => {
+    worker.terminate();
+    worker = null;
+    addLine('3 秒たっても終わらないので停止しました(無限ループかもしれません)', 'e');
+    $('rstat').innerHTML = '<span class="bad">停止</span>';
+  }, 3000);
+}
+function finish() {
+  clearTimeout(timer);
+  if (!con.childElementCount) addLine('(出力なし)', 'i');
+  const ms = performance.now() - runStart;
+  $('rstat').innerHTML = `<span class="ok">完了</span> ${ms < 1 ? '1ms 未満' : Math.round(ms) + 'ms'}`;
+}
+
+// ── 変換 ──
+const PRELUDE = NeoJS.PRELUDE;
+let lastJs = '', lastOk = false;
+
+function bodyOnly(js) {
+  const body = js.slice(PRELUDE.length).trimEnd();
+  if (body === '{}') return '';
+  if (!/^\{\n[\s\S]*\n\}$/.test(body)) return body;
+  return body.split('\n').slice(1, -1).map((l) => l.replace(/^  /, '')).join('\n');
+}
+
+let errList = [];
+
+// エラー(赤)と警告(黄)の範囲に波線を引く
+function squiggles(code, list) {
+  const rs = list.map((x) => ({ s: Math.min(x.s, code.length), e: Math.min(code.length, Math.max(x.e, x.s + 1)), cls: x.kind === 'warn' ? 'sw' : 'sq' }))
+    .sort((a, b) => a.s - b.s || (a.cls === 'sq' ? -1 : 1));
+  let out = '', pos = 0;
+  for (const r of rs) {
+    if (r.s < pos) continue;
+    out += esc(code.slice(pos, r.s));
+    out += `<span class="${r.cls}">${esc(code.slice(r.s, r.e)) || ' '}</span>`;
+    pos = r.e;
+  }
+  return out + esc(code.slice(pos)) + '\n ';
+}
+
+let lastAn = null;
+// カーソルの位置の型を表示する(エディタのホバーと同じ情報)
+function showTip() {
+  const tip = $('tip');
+  let h = null;
+  try { h = lastAn && lastAn.ok ? NeoJS.hoverAt(lastAn, src.value, src.selectionStart) : null; } catch (e) { h = null; }
+  if (!h) { tip.textContent = ''; return; }
+  const m = h.text.match(/```neojs\n([\s\S]*?)\n```([\s\S]*)/);
+  tip.innerHTML = '<b>型</b> ' + esc(m ? m[1] : h.text) + (m && m[2].trim() ? '  — ' + esc(m[2].trim()) : '');
+}
+
+function render() {
+  const code = src.value;
+  try { lastAn = NeoJS.analyze(code); } catch (e) { lastAn = null; }
+  hl.innerHTML = highlight(code) + '\n ';
+  errList = [];
+  let title = '';
+  const t0 = performance.now();
+  let warnings = [];
+  try {
+    const r = NeoJS.compileFull(code);
+    lastJs = r.js;
+    warnings = r.warnings;
+    lastOk = true;
+    jsOut.classList.remove('stale');
+    jsOut.innerHTML = highlight($('lib').checked ? lastJs : bodyOnly(lastJs));
+    const ms = performance.now() - t0;
+    $('stat').innerHTML = `<span class="ok">型チェックOK</span>${warnings.length ? ` 警告 ${warnings.length}件` : ''} ${ms < 1 ? '1ms 未満' : ms.toFixed(1) + 'ms'}`;
+  } catch (e) {
+    lastOk = false;
+    if (e instanceof NeoJS.NeoTypeError) {
+      title = '型エラー';
+      errList = e.errors;
+      warnings = e.warnings;
+    } else if (e instanceof NeoJS.NeoSyntaxError) {
+      title = '構文エラー';
+      errList = [{ s: e.s, e: e.e, msg: e.raw, ...NeoJS.lineCol(code, e.s) }];
+    } else {
+      title = 'エラー';
+      errList = [{ s: 0, e: 1, msg: String(e && e.message || e), line: 1, col: 1 }];
+    }
+    jsOut.classList.add('stale');
+    $('stat').innerHTML = `<span class="bad">${title} ${errList.length}件</span>`;
+  }
+  const errCount = errList.length;
+  errList = [...errList.map((x) => ({ ...x, kind: 'err' })), ...warnings.map((x) => ({ ...x, kind: 'warn' }))];
+  ul.innerHTML = squiggles(code, errList);
+  const head = errCount
+    ? `${title}(${errCount}件)${warnings.length ? `・警告 ${warnings.length}件` : ''}`
+    : `警告(${warnings.length}件)— 実行はできます`;
+  errs.innerHTML = errList.length
+    ? `<div class="eh"${errCount ? '' : ' style="color:var(--num)"'}>${head}</div>` + errList.map((x, i) => {
+      const fixes = x.fixes || [];
+      const plain = (x.hints || []).filter((h) => !fixes.some((f) => f.label === h));
+      return `<div class="ei${x.kind === 'warn' ? ' warn' : ''}" data-i="${i}">`
+        + `<button type="button" class="go" title="その場所へ移動"><span class="pos">${x.line}:${x.col}</span><span>${esc(x.msg)}</span></button>`
+        + (x.cause ? `<p class="why">原因: ${esc(x.cause)}</p>` : '')
+        + (fixes.length || plain.length ? `<div class="fx">${fixes.map((f, j) => `<button type="button" data-f="${j}" title="このように書き換える">修正: ${esc(f.label)}</button>`).join('')}${plain.map((h) => `<span>候補: ${esc(h)}</span>`).join('')}</div>` : '')
+        + '</div>';
+    }).join('')
+    : '';
+  const bad = new Set(errList.filter((x) => x.kind === 'err').map((x) => x.line));
+  const warnLines = new Set(errList.filter((x) => x.kind === 'warn').map((x) => x.line));
+  const n = code.split('\n').length;
+  let g = '';
+  for (let i = 1; i <= n; i++) g += (bad.has(i) ? `<b>${i}</b>` : warnLines.has(i) ? `<i>${i}</i>` : i) + '\n';
+  gut.innerHTML = g + ' ';
+  markCurrent();
+  syncScroll();
+  return lastOk;
+}
+
+// カーソルのある行のエラーを一覧で強調
+function markCurrent() {
+  showTip();
+  const line = src.value.slice(0, src.selectionStart).split('\n').length;
+  errs.querySelectorAll('.ei').forEach((b) => b.classList.toggle('cur', errList[+b.dataset.i]?.line === line));
+}
+errs.addEventListener('click', (ev) => {
+  const item = ev.target.closest('.ei');
+  if (!item) return;
+  const x = errList[+item.dataset.i];
+  const fb = ev.target.closest('[data-f]');
+  if (fb) {   // 修正候補をそのまま適用(Ctrl+Z で戻せる)
+    const f = x.fixes[+fb.dataset.f];
+    src.focus();
+    src.setSelectionRange(f.s, f.e);
+    if (!document.execCommand || !document.execCommand('insertText', false, f.text)) {
+      src.setRangeText(f.text, f.s, f.e, 'end');
+      onEdit();
+    }
+    return;
+  }
+  if (!ev.target.closest('.go')) return;
+  src.focus();
+  src.setSelectionRange(x.s, Math.max(x.e, x.s));
+  const lh = parseFloat(getComputedStyle(src).lineHeight) || 22;
+  src.scrollTop = Math.max(0, (x.line - 1) * lh - src.clientHeight / 3);
+  syncScroll();
+  markCurrent();
+});
+['keyup', 'click', 'select'].forEach((ev) => src.addEventListener(ev, markCurrent));
+
+function run() {
+  if (render()) execute(lastJs);
+  else {
+    con.textContent = '';
+    addLine('エラーを直すと実行できます', 'i');
+    $('rstat').textContent = '';
+  }
+}
+
+function syncScroll() {
+  hl.scrollTop = ul.scrollTop = src.scrollTop;
+  hl.scrollLeft = ul.scrollLeft = src.scrollLeft;
+  gut.scrollTop = src.scrollTop;
+}
+
+let debounce = null;
+function onEdit() {
+  clearTimeout(debounce);
+  debounce = setTimeout(() => {
+    if ($('auto').checked) run(); else render();
+    try { localStorage.setItem(KEY, JSON.stringify({ preset: $('preset').value, src: src.value })); } catch (e) {}
+  }, 250);
+  hl.innerHTML = highlight(src.value) + '\n ';   // 色付けだけは即座に
+  ul.innerHTML = '';
+  syncScroll();
+}
+
+// ── エディタのキー操作 ──
+function insert(text) {
+  src.focus();
+  if (!document.execCommand || !document.execCommand('insertText', false, text)) {
+    src.setRangeText(text, src.selectionStart, src.selectionEnd, 'end');
+  }
+  onEdit();
+}
+src.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); return; }
+  if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); insert('  '); return; }
+  if (e.key === 'Enter' && !e.isComposing) {   // 改行時にインデントを引き継ぐ
+    const before = src.value.slice(0, src.selectionStart);
+    const line = before.slice(before.lastIndexOf('\n') + 1);
+    let indent = line.match(/^\s*/)[0];
+    if (/[{\[(]\s*$/.test(line)) indent += '  ';
+    e.preventDefault();
+    insert('\n' + indent);
+  }
+});
+src.addEventListener('input', onEdit);
+src.addEventListener('scroll', syncScroll);
+
+// ── サンプル・ボタン ──
+const examples = [...document.querySelectorAll('script[id^="ex-"]')].map((s) => ({ name: s.id.slice(3), code: s.textContent.replace(/^\n/, '') }));
+$('preset').innerHTML = examples.map((x, i) => `<option value="${i}">サンプル: ${esc(x.name)}</option>`).join('');
+function loadPreset(i) {
+  src.value = examples[i].code;
+  src.scrollTop = 0;
+  try { localStorage.setItem(KEY, JSON.stringify({ preset: String(i), src: src.value })); } catch (e) {}
+  run();
+}
+$('preset').addEventListener('change', () => loadPreset(+$('preset').value));
+$('reset').addEventListener('click', () => loadPreset(+$('preset').value));
+$('run').addEventListener('click', run);
+$('test').addEventListener('click', () => {
+  if (!render()) { con.textContent = ''; addLine('エラーを直すとテストできます', 'i'); return; }
+  let js;
+  try { js = NeoJS.compileFull(src.value, { tests: true }).js; } catch (e) { return; }
+  if (!/__tests\.push/.test(js)) { con.textContent = ''; addLine('test "名前" { ... } がありません', 'i'); return; }
+  execute(js);
+});
+$('fmt').addEventListener('click', () => {
+  let out;
+  try { out = NeoJS.formatChecked(src.value); } catch (e) {
+    $('stat').innerHTML = '<span class="bad">構文エラーを直すと整形できます</span>';
+    return;
+  }
+  if (out === src.value) { $('stat').innerHTML = '<span class="ok">整形済みです</span>'; return; }
+  const pos = src.selectionStart;
+  src.focus();
+  src.select();
+  if (!document.execCommand || !document.execCommand('insertText', false, out)) { src.value = out; onEdit(); }
+  src.setSelectionRange(Math.min(pos, out.length), Math.min(pos, out.length));
+});
+$('clear').addEventListener('click', () => { con.textContent = ''; $('rstat').textContent = ''; });
+$('lib').addEventListener('change', render);
+$('auto').addEventListener('change', () => { if ($('auto').checked) run(); });
+$('copy').addEventListener('click', async () => {
+  const b = $('copy');
+  try {
+    await navigator.clipboard.writeText(lastJs);
+    b.textContent = 'コピーしました';
+  } catch (e) {
+    b.textContent = 'コピーできませんでした';
+  }
+  setTimeout(() => { b.textContent = 'コピー'; }, 1600);
+});
+
+// ── 早見表 ──
+const CHEAT = [
+  ['type User = { readonly id: number, name?: string }', '型の定義(readonly は変更不可、? は省略可能)'],
+  ['type Shape = | { kind: "a", x: number } | { kind: "b" }', '判別可能な Union 型'],
+  ['type Status = "loading" | "done"', 'リテラル型'],
+  ['enum Color { Red, Green }', 'enum(網羅性チェックの対象)'],
+  ['string[]   readonly T[]   string?   unknown', '配列・変更できない配列・null 許容・確かめるまで使えない型'],
+  ['fn f<T>(xs: T[]): T? = xs.at(0)', 'ジェネリクス(型を書かなくても推論)'],
+  ['match s { { kind: "a", x } => x, _ => 0 }', 'パターンマッチ。分岐が足りないとエラー'],
+  ['{ name, age: 20..=29 } if ok => ...', '値の範囲・ガード付きのパターン'],
+  ['if v is string { v.length }', '型ガード(== null や判別子の比較でも絞り込む)'],
+  ['validate<User>(data)   parse<User>(json)', '外のデータを実行時に検証して Result にする'],
+  ['fn f(): Result<number, string> { let x = g()?; Ok(x) }', 'Result と ?(エラーならそのまま返す)'],
+  ['async fn f(): Promise<T> { await sleep(100) }', 'async / await(await 忘れもエラー)'],
+  ['when { x < 0 => "負", else => "正" }', '条件で値を選ぶ'],
+  ['xs[-1]   xs[1..4]   xs[2..]   xs[i] ?? 0', '後ろから・切り出し・範囲外は null'],
+  ['a?.b?.f()   x ?? 0   x!', 'null 安全(! は null なら実行時エラー)'],
+  ['let { name, age = 20, ...rest } = user', '分割代入(初期値と残り)'],
+  ['""" 複数行の {x} """', 'インデントを取り除く複数行の文字列'],
+  ['defer print("後始末")   assert(x > 0)   todo()', '後始末・前提条件・まだ書いていない所'],
+  ['import { f } from "./lib.njs"   declare module "fs" { }', 'モジュールと、JavaScript への型付け(コマンド版)'],
+  ['test "足し算" { assertEqual(add(1, 2), 3) }', 'テストを書く(「テスト」ボタン / --test で実行)'],
+  ['xs |> map(f) |> dbg() |> sum()', '値・型・場所を表示して、そのまま渡す'],
+  ['user with { age: 21, profile.city: "東京" }', '一部だけ変えたコピー(ネストも可)'],
+  ['@derive(Debug, Clone, Equal) type User = { ... }', 'debug() / clone() / equals() を自動で作る'],
+  ['html"<p>{name}</p>"   sql"... WHERE id = {id}"', '自動エスケープの HTML / パラメータ化した SQL'],
+  ['env({ PORT: number = 3000, KEY: string? })', '環境変数を型つきで読む(変換できなければエラー)'],
+  ['await parallel({ a: f(), b: g() })   timeout(p, 5000)   retry(3, f)', '並列・タイムアウト・リトライ'],
+  ['catching(() => ...)   catchingAsync(() => ...)', '例外を Result に変える'],
+  ['password: secret<string>   unsafe { reveal(p) }   hash(p)', '機密情報(表示・JSON では [SECRET])'],
+  ['let x: untrusted<string> = 外の値   validate<string>(x)?', '外から来た値は検証するまで使えない'],
+  ['frozen { ... }   track user with { age: 21 }', '中まで変更できない値 / 変更の記録(showChanges・applyChanges)'],
+  ['limit { iterations: 10000, time: 1000 } { ... }', '繰り返しと実行時間の上限'],
+  ['using f = openFile(p)   import { http } from "neo:http"', '自動の後始末 / 標準ライブラリ(コマンド版)'],
+  ['// neojs: strict', '厳格モード(any・as・Result の処理漏れをエラーに)'],
+  ['capability Network { hosts: ["api.example.com"] }   fn f() requires Network', '権限の許可と宣言(範囲は実行時にも確認)'],
+  ['// neojs: secure   // neojs: audited   // neojs: deterministic', '保証レベル'],
+  ['30.seconds + 500.ms   now() + 5.minutes', '時間の型(Duration・Instant)'],
+  ['type Conn<S> = { ... }   Conn<"open">', 'Typestate(状態を型で区別)'],
+  ['@pure   @mustUse   @experimental   @deprecatedSince("0.3")', '関数の注釈'],
+  ['test "..." deny Network { }', 'その権限を使ったら失敗するテスト'],
+];
+$('cheat').innerHTML = CHEAT.map(([c, d]) => `<tr><td><code>${highlight(c)}</code></td><td>${esc(d)}</td></tr>`).join('');
+
+// ── 起動 ──
+let saved = null;
+try { saved = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+if (saved && typeof saved.src === 'string') {
+  $('preset').value = saved.preset in examples ? saved.preset : '0';
+  src.value = saved.src;
+  run();
+} else loadPreset(0);
+}
+</script>
+</body>
+</html>

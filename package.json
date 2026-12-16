@@ -1,0 +1,33 @@
+{
+  "name": "neojavascript",
+  "version": "0.2.0",
+  "description": "A small statically-typed language that compiles to JavaScript, designed so that dangerous things need an explicit reason and permission.",
+  "license": "Apache-2.0",
+  "author": "minityoko8-cloud",
+  "bin": {
+    "neojs": "neojs.js"
+  },
+  "main": "neojs.js",
+  "files": [
+    "neojs.js",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "build": "node build.js",
+    "test": "node test.js && node test-lsp.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "language",
+    "compiler",
+    "transpiler",
+    "static-typing",
+    "javascript",
+    "security"
+  ]
+}

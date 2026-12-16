@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Build
+        run: node build.js
+      - name: neojs.js と playground.html が src/ と一致しているか
+        run: git diff --exit-code -- neojs.js playground.html
+      - name: Tests
+        run: node test.js
+      - name: LSP tests
+        run: node test-lsp.js
+      - name: Formatter check (examples)
+        run: node neojs.js examples --format --check
