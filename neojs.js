@@ -37,7 +37,7 @@ const PUNCT = [
   '...', '..=', '??=', '**',
   '|>', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.',
   '+=', '-=', '*=', '/=', '%=', '..',
-  '+', '-', '*', '/', '%', '=', '<', '>', '!', '?', '|',
+  '+', '-', '*', '/', '%', '=', '<', '>', '!', '?', '|', '&',
   '(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '@',
 ];
 const ESCAPES = { n: '\n', t: '\t', r: '\r', 0: '\0', '\\': '\\', '"': '"', "'": "'", '{': '{', '}': '}' };
@@ -560,10 +560,18 @@ class Parser {
   type() {
     const first = this.peek();
     this.eat('|');   // type X = | A | B のように先頭の | も書ける
-    const ts = [this.typePostfix()];
-    while (this.eat('|')) ts.push(this.typePostfix());
+    const ts = [this.typeInter()];
+    while (this.eat('|')) ts.push(this.typeInter());
     if (ts.length === 1) return ts[0];
     return { k: 'union', ts, s: first.start, e: this.prevEnd() };
+  }
+  // number & Brand<"UserId"> のような型(& は Brand と組み合わせるときだけ使える)
+  typeInter() {
+    const first = this.peek();
+    const ts = [this.typePostfix()];
+    while (this.eat('&')) ts.push(this.typePostfix());
+    if (ts.length === 1) return ts[0];
+    return { k: 'inter', ts, s: first.start, e: this.prevEnd() };
   }
   typePostfix() {
     const first = this.peek();
@@ -1204,6 +1212,7 @@ function typeStr(t) {
     }
     case 'promise': return `Promise<${typeStr(t.t)}>`;
     case 'secret': return `secret<${typeStr(t.t)}>`;
+    case 'brand': return `${typeStr(t.t)} & Brand<${JSON.stringify(t.b)}>`;
     case 'untrusted': return `untrusted<${typeStr(t.t)}>`;
     case 'object': {
       if (!t.fields.size) return '{}';
@@ -1248,7 +1257,7 @@ function freeVars(t, acc = new Set()) {
   switch (t.k) {
     case 'var': acc.add(t); break;
     case 'array': freeVars(t.elem, acc); break;
-    case 'promise': case 'secret': case 'untrusted': freeVars(t.t, acc); break;
+    case 'promise': case 'secret': case 'untrusted': case 'brand': freeVars(t.t, acc); break;
     case 'object': for (const f of t.fields.values()) freeVars(f.t, acc); break;
     case 'fn': t.params.forEach((p) => freeVars(p, acc)); if (t.rest) freeVars(t.rest, acc); freeVars(t.ret, acc); break;
     case 'union': t.ts.forEach((x) => freeVars(x, acc)); break;
@@ -1263,6 +1272,7 @@ function copyType(t, map) {
     case 'array': return { ...t, elem: copyType(t.elem, map) };
     case 'promise': return promiseT(copyType(t.t, map));
     case 'secret': case 'untrusted': return { k: t.k, t: copyType(t.t, map) };
+    case 'brand': return { ...t, t: copyType(t.t, map) };
     case 'object': return { ...t, fields: new Map([...t.fields].map(([n, f]) => [n, { ...f, t: copyType(f.t, map) }])), aliasArgs: t.aliasArgs && t.aliasArgs.map((a) => copyType(a, map)) };
     case 'fn': return { ...t, params: t.params.map((p) => copyType(p, map)), rest: t.rest && copyType(t.rest, map), ret: copyType(t.ret, map) };
     case 'union': {
@@ -1379,6 +1389,7 @@ const BUILTINS = {
   todo: '(message?: string) => never',
   dbg: '<T>(value: T) => T',
   reveal: '<T>(s: secret<T>) => T',
+  declassify: '<T>(value: T) => T',
   secretEquals: '(a: secret<string>, b: secret<string>) => boolean',
   hash: '(s: secret<string> | string) => string',
   diff: '<T>(before: T, after: T) => Change[]',
@@ -1413,7 +1424,7 @@ const VALIDATORS = new Set(['validate', 'parse']);
 // テストで場所(ファイル:行)を伝える関数
 const LOCATED = new Set(['assert', 'assertEqual', 'assertThrows']);
 // unsafe { } の中でだけ使える、危ない組み込み関数
-const UNSAFE_BUILTINS = new Set(['reveal', 'rawHtml']);
+const UNSAFE_BUILTINS = new Set(['reveal', 'rawHtml', 'declassify']);
 // 機密情報らしいプロパティ名(--audit で secret<string> にするよう勧める)
 const SECRET_NAME = /pass(word|wd)?$|token|secret|api_?key|credential|private_?key/i;
 // @derive で作れるメソッド
@@ -1635,6 +1646,17 @@ class TypeChecker {
       case 'array': return arrT(this.resolve(ast.elem));
       case 'opt': return nullable(this.resolve(ast.t));
       case 'union': return makeUnion(ast.ts.map((x) => this.resolve(x)));
+      case 'inter': {
+        // number & Brand<"UserId"> — 中身は number だが、ほかの number とは区別される型
+        const isBrand = (x) => x.k === 'name' && x.name === 'Brand';
+        const brands = ast.ts.filter(isBrand), rest = ast.ts.filter((x) => !isBrand(x));
+        const b = brands[0];
+        if (brands.length !== 1 || rest.length !== 1 || !b.args || b.args.length !== 1 || b.args[0].k !== 'lit' || b.args[0].base !== 'string') {
+          this.error(ast, '& は 型 & Brand<"名前"> の形でだけ使えます', { hints: ['type UserId = number & Brand<"UserId">'] });
+          return PRIM.any;
+        }
+        return { k: 'brand', t: this.resolve(rest[0]), b: b.args[0].value };
+      }
       case 'readonly': {
         const t = prune(this.resolve(ast.t));
         if (t.k === 'array') return { ...t, ro: true, name: undefined };
@@ -1772,6 +1794,10 @@ class TypeChecker {
     if (dst.k === 'untrusted') return this.assign(src.k === 'untrusted' ? src.t : src, dst.t);
     if (src.k === 'untrusted') return false;
     if (src.k === 'secret' || dst.k === 'secret') return src.k === dst.k && this.assign(src.t, dst.t);
+    // Branded 型: UserId は number として使えるが、number や ProductId を UserId としては使えない
+    if (src.k === 'brand' && dst.k === 'brand') return src.b === dst.b && this.assign(src.t, dst.t);
+    if (dst.k === 'brand') return false;
+    if (src.k === 'brand') return this.assign(src.t, dst);
     if (src.k === 'lit') {
       if (dst.k === 'lit') return dst.base === src.base && dst.value === src.value;
       return dst.k === src.base;
@@ -1859,6 +1885,7 @@ class TypeChecker {
     const fixes = [];
     const dflt = (t) => ({ string: '""', number: '0', boolean: 'false', array: '[]' }[kindOf(t)] ?? '代わりの値');
     if (s.k === 'promise' && this.test(s.t, d)) fixes.push(`await ${code}`);
+    if (d.k === 'brand' && d.name && s.k !== 'brand' && this.test(s, d.t)) fixes.push(`${d.name}(${code})`);   // Branded 型の値を作る
     else if (s.k === 'secret' && this.test(s.t, d)) fixes.push(`reveal(${code})`);
     else if (s.k === 'untrusted') fixes.push(`validate<${typeStr(d)}>(${code})?`, `if ${code} is ${typeStr(d)} { ... }`);
     else if (kindOf(s) === 'string' && this.test(PRIM.number, d)) fixes.push(`Number(${code})`, `parseFloat(${code})`);
@@ -2049,7 +2076,12 @@ class TypeChecker {
         Object.assign(shell, t, { name: s.name });
       } else {
         const t = prune(this.resolve(s.t));
-        info.t = t.k === 'fn' ? { ...t, name: s.name } : t;
+        info.t = t.k === 'fn' || t.k === 'brand' ? { ...t, name: s.name } : t;
+        // type UserId = number & Brand<"UserId"> なら、UserId(42) で値を作れるようにする
+        if (t.k === 'brand' && !this.scopes[this.scopes.length - 1].has(s.name)) {
+          s._brand = true;
+          this.def(s.name, { t: fnT([t.t], info.t, { min: 1, names: ['value'] }), kind: 'fn' }, { s: s.nameS, e: s.nameE }, 'function', s.doc);
+        }
       }
       const derives = this.derives(s, info.t);
       if (derives) info.t.derives = derives;
@@ -2278,7 +2310,7 @@ class TypeChecker {
         if (s.annot) {
           const t = this.resolve(s.annot);
           this.expect(this.infer(s.init, t), t, s.init, `変数 ${s.target}`, { cause: `変数 ${s.target} は ${typeStr(t)} 型と書かれています`, wrap: s });
-          this.def(s.target, { t, kind: s.kind, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
+          s._info = this.def(s.target, { t, kind: s.kind, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
         } else {
           const start = varCounter;
           const t = this.infer(s.init);
@@ -2288,7 +2320,7 @@ class TypeChecker {
             const vars = [...freeVars(t)].filter((v) => v.id > start);
             if (vars.length) scheme = { vars: new Set(vars), t };
           }
-          this.def(s.target, { t, kind: s.kind, scheme, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
+          s._info = this.def(s.target, { t, kind: s.kind, scheme, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
         }
         break;
       }
@@ -2824,10 +2856,13 @@ class TypeChecker {
       const r = this.infer(e.right, stripNull(l));
       return this.join([stripNull(l), r]);
     }
-    const l = this.infer(e.left);
-    const r = this.infer(e.right, op === '==' || op === '!=' ? l : null);
-    const lk = kindOf(l), rk = kindOf(r);
+    let l = this.infer(e.left);
+    let r = this.infer(e.right, op === '==' || op === '!=' ? l : null);
     if (op === '==' || op === '!=') { this.comparable(l, r, e, op); return PRIM.boolean; }
+    // Branded 型の計算は中身の型で行う(UserId + 1 は number)
+    const unbrand = (t) => { t = prune(t); return t.k === 'brand' ? unbrand(t.t) : t; };
+    l = unbrand(l); r = unbrand(r);
+    const lk = kindOf(l), rk = kindOf(r);
     if (lk === 'unit' || rk === 'unit') return this.unitOp(e, op, prune(l), prune(r));
     if (op === '+') {
       if (lk === 'secret' || rk === 'secret') { this.error(e, 'secret の値は + でつなげられません'); return PRIM.string; }
@@ -2946,7 +2981,7 @@ class TypeChecker {
     if (calleeInfo?.kind === 'builtin' && LOCATED.has(e.callee.name)) e._located = calleeInfo.t.params.length;
     if (calleeInfo && (calleeInfo.unsafe || (calleeInfo.kind === 'builtin' && UNSAFE_BUILTINS.has(e.callee.name)))) {
       if (!this.unsafeDepth) this.error(e.callee, `${e.callee.name}() は危険な操作なので、unsafe { } の中でだけ使えます`, { hints: [`unsafe { ${this.code(e) || '...'} }`] });
-      this.note(e.callee.name === 'reveal' ? 'reveal' : 'unsafe-call', e, `${e.callee.name}() を使っています`, 'info');
+      this.note(e.callee.name === 'reveal' ? 'reveal' : e.callee.name === 'declassify' ? 'declassify' : 'unsafe-call', e, `${e.callee.name}() を使っています`, e.callee.name === 'declassify' ? 'medium' : 'info');
     }
     if (calleeInfo?.kind === 'builtin' && e.callee.name === 'dbg' && e.args[0]) e._dbg = { node: e.args[0] };
     let ct = prune(this.infer(e.callee));
@@ -3237,6 +3272,7 @@ class TypeChecker {
   }
   memberOf(t, e) {
     t = prune(t);
+    if (t.k === 'brand') return this.memberOf(t.t, e);
     const p = e.prop;
     const here = { s: e.propS ?? e.s, e: e.e };
     const fromTable = (table, elem, ro) => {
@@ -3375,6 +3411,7 @@ function typecheck(ast, src = '', opts = {}) {
   const tc = new TypeChecker(src, opts);
   tc.scopes.push(new Map());
   tc.stmts(ast);
+  if (!tc.errors.length) checkRevealFlow(ast, tc);   // reveal() した値が unsafe の外へ出ていないか
   if (tc.audited) {
     for (const w of tc.warnings) tc.errors.push({ ...w, msg: `[audited] ${w.msg}` });
     for (const a of tc.audit) if (a.level !== 'info') tc.errors.push({ s: a.s, e: a.e, msg: `[audited] ${a.msg}(audited ではすべて解消する必要があります)` });
@@ -3390,6 +3427,7 @@ function typecheck(ast, src = '', opts = {}) {
     }
     if (s.type === 'Enum') { values.set(s.name, tc.lookup(s.name)); types.set(s.name, tc.lookup('@' + s.name)); }
     if (s.type === 'TypeAlias') types.set(s.name, tc.lookup('@' + s.name));
+    if (s.type === 'TypeAlias' && s._brand) values.set(s.name, tc.lookup(s.name));
   }
   const fix = (list) => list.sort((a, b) => a.s - b.s).map((x) => ({ ...x, ...lineCol(src, x.s) }));
   const warnings = fix(tc.warnings);
@@ -3412,6 +3450,180 @@ function formatError(src, err, file = '') {
   if (err.cause) out += `\n ${g}   原因: ${err.cause}`;
   if (err.hints && err.hints.length) out += `\n ${g}   修正候補:\n` + err.hints.map((h) => ` ${g}     ${h}`).join('\n');
   return out;
+}
+// ── reveal() で取り出した値の流れを追う(情報フロー追跡)──
+// unsafe { } の中で reveal() した値(とそこから作った値)が、unsafe の外へ持ち出されていないかを調べる。
+//
+// 持ち出しとみなすもの:
+//   ・unsafe の外で宣言した変数への代入、unsafe の外のオブジェクト・配列への書き込み(push なども)
+//   ・名前のある関数から return すること(戻り値の型が secret<T> なら OK)
+//   ・throw、print / dbg / console.* / Error() / assert などへ渡すこと、html"..." への埋め込み
+//   ・それらを返すアロー関数を、外へ持ち出すこと
+// 持ち出しとみなさないもの:
+//   ・ほかの関数に引数として渡すこと(その関数で使うのが目的なので、関数の中は追跡しない)
+//   ・== などの比較の結果(true / false)、.length(長さ)、secret<T> 型の変数に入れ直すこと
+//   ・declassify(値) で、意図して取り出したと明示したもの(--audit に出る)
+const REVEAL_SINKS = new Set(['print', 'dbg', 'assert', 'assertEqual', 'assertThrows', 'Error', 'TypeError', 'RangeError', 'todo']);
+const REVEAL_PASS = new Set(['String', 'JSON.stringify', 'encodeURIComponent', 'encodeURI', 'btoa', 'Array.from', 'Object.assign', 'Object.values', 'Object.entries', 'structuredClone', 'id']);
+const REVEAL_MUTATING = new Set([...MUTATING, 'splice', 'set', 'add', 'append', 'write', 'concat']);
+const REVEAL_CMP = new Set(['==', '!=', '===', '!==', '<', '>', '<=', '>=', 'is', 'in', 'instanceof']);
+const REVEAL_STMTS = new Set(['VarDecl', 'ExprStmt', 'Return', 'Throw', 'If', 'While', 'For', 'Unsafe', 'FnDecl', 'Defer', 'Using', 'Test',
+  'TypeAlias', 'Enum', 'Import', 'DeclareFn', 'DeclareVar', 'DeclareModule', 'Capability', 'Break', 'Continue']);
+
+function checkRevealFlow(ast, tc) {
+  const scopes = [new Map()];
+  const fns = [];
+  let level = 0;   // いま何重の unsafe { } の中にいるか
+  const lookup = (n) => { for (let i = scopes.length - 1; i >= 0; i--) if (scopes[i].has(n)) return scopes[i].get(n); return null; };
+  const declare = (n, info) => scopes[scopes.length - 1].set(n, info);
+  const scoped = (f) => { scopes.push(new Map()); try { return f(); } finally { scopes.pop(); } };
+  const isSecretT = (t) => {
+    if (!t) return false;
+    const cs = cases(prune(t)).map(prune).filter((c) => c.k !== 'null');
+    return cs.length > 0 && cs.every((c) => c.k === 'secret');
+  };
+  const pathOf = (c) => (!c ? '' : c.type === 'Ident' ? c.name : c.type === 'Member' ? `${pathOf(c.obj)}.${c.prop}` : '');
+  const rootOf = (t) => (!t ? null : t.type === 'Ident' ? t : t.type === 'Member' || t.type === 'Index' ? rootOf(t.obj) : null);
+  const HINTS = ['secret<T> 型の変数・戻り値に入れ直す', 'unsafe { } の中で使い切る(関数に渡すのは OK)', 'どうしても取り出すなら declassify(値) で明示する(--audit に出ます)'];
+  const leak = (node, msg) => tc.error(node, msg, { hints: HINTS });
+  const namesOf = (target) => (typeof target === 'string' ? [target] : (target.items || []).map((it) => it.name).filter(Boolean));
+
+  // 書き込み先が unsafe の中で作ったもの(外から見えないもの)か
+  const localSink = (target) => {
+    const root = rootOf(target);
+    const info = root && lookup(root.name);
+    if (!info || info.level === 0) return null;
+    if (target.type !== 'Ident' && !info.fresh) return null;   // 外のオブジェクトを指しているかもしれない
+    return info;
+  };
+
+  // 式を調べて、reveal した値を含むかを返す
+  function ex(e) {
+    if (!e || typeof e !== 'object') return false;
+    if (Array.isArray(e)) return e.map(ex).some(Boolean);
+    switch (e.type) {
+      case 'Ident': { const i = lookup(e.name); return !!(i && i.tainted); }
+      case 'Call': {
+        const p = pathOf(e.callee);
+        const recv = ex(e.callee);
+        const ts = e.args.map(ex);
+        const any = ts.some(Boolean);
+        if (any && (REVEAL_SINKS.has(p) || p.startsWith('console.'))) leak(e, `reveal() で取り出した値を ${p}() に渡しています(そのまま出力されます)`);
+        if (any && e.callee.type === 'Member' && REVEAL_MUTATING.has(e.callee.prop)) {
+          const info = localSink(e.callee.obj);
+          if (info && info.fresh) info.tainted = true;
+          else leak(e, `reveal() で取り出した値を、unsafe { } の外にある ${pathOf(e.callee.obj) || (rootOf(e.callee.obj) || {}).name || '値'} に .${e.callee.prop}() で入れています`);
+        }
+        if (p === 'reveal') return true;
+        if (p === 'declassify') return false;
+        if (e.callee.type === 'Member' && recv) return true;   // 取り出した文字列の .slice() など
+        if (REVEAL_PASS.has(p)) return any;
+        return false;
+      }
+      case 'Member': { const o = ex(e.obj); return e.prop === 'length' ? false : o; }   // 長さは中身ではないので OK
+      case 'Index': { const o = ex(e.obj); ex(e.idx); return o; }
+      case 'Arrow': case 'FnExpr': return fn(e);
+      case 'Binary': { const l = ex(e.left), r = ex(e.right); return REVEAL_CMP.has(e.op) ? false : l || r; }
+      case 'Unary': { const a = ex(e.arg); return e.op === '!' ? false : a; }
+      case 'Assign': {
+        const v = ex(e.value);
+        if (e.target.type !== 'Ident') ex(e.target);
+        if (v) {
+          const info = localSink(e.target);
+          const root = rootOf(e.target);
+          const outer = root && lookup(root.name);
+          if (info) info.tainted = true;
+          else if (e.target.type === 'Ident' && outer && outer.secret) { /* secret に入れ直すのは OK */ }
+          else if (e.target.type === 'Ident') leak(e.value, `reveal() で取り出した値を、unsafe { } の外の変数 ${e.target.name} に入れています`);
+          else leak(e.value, `reveal() で取り出した値を、unsafe { } の外にある ${pathOf(e.target) || (root && root.name) || 'オブジェクト'} に入れています`);
+        }
+        return v;
+      }
+      case 'Tagged': {
+        e.parts.forEach((p) => { if (typeof p === 'object' && ex(p) && e.tag === 'html') leak(p, 'reveal() で取り出した値を html"..." に埋め込んでいます(画面にそのまま出ます)'); });
+        return false;
+      }
+      case 'Limit': return block(e.body);
+      case 'IfExpr': { ex(e.test); const a = block(e.cons), b = block(e.alt); return a || b; }
+      default: {
+        // そのほかの式: 中の式のどれかが reveal した値を含めば、含むとみなす
+        let t = false;
+        for (const [k, v] of Object.entries(e)) {
+          if (k[0] === '_' || k === 'type' || !v || typeof v !== 'object') continue;
+          if (Array.isArray(v) && v.length && v[0] && REVEAL_STMTS.has(v[0].type)) t = block(v) || t;
+          else if (Array.isArray(v)) for (const x of v) t = (x && x.type ? ex(x) : x && typeof x === 'object' ? ex({ ...x, type: '_arm' }) : false) || t;
+          else if (v.type) t = ex(v) || t;
+          else t = ex({ ...v, type: '_part' }) || t;
+        }
+        return t;
+      }
+    }
+  }
+  // ブロック: 最後の式の値が reveal した値を含むか
+  function block(stmts) {
+    if (!Array.isArray(stmts)) return ex(stmts);
+    return scoped(() => {
+      let last = false;
+      for (const s of stmts) last = st(s);
+      return last;
+    });
+  }
+  function fn(node) {
+    const named = node.type !== 'Arrow';
+    const frame = { named, retSecret: isSecretT(node._sig && node._sig.inner), retTaint: false };
+    fns.push(frame);
+    scoped(() => {
+      for (const p of node.params || []) for (const n of p.name ? [p.name] : namesOf(p.pattern || p)) declare(n, { level, tainted: false });
+      if (Array.isArray(node.body)) node.body.forEach(st);
+      else if (ex(node.body)) ret(node.body, frame);
+    });
+    fns.pop();
+    return !named && frame.retTaint;
+  }
+  function ret(node, frame) {
+    if (frame.named && !frame.retSecret) leak(node, 'reveal() で取り出した値を関数から返しています(戻り値の型を secret<T> にすると返せます)');
+    else frame.retTaint = true;
+  }
+  // 文を調べる(ExprStmt なら、その式が reveal した値を含むかを返す)
+  function st(s) {
+    if (!s) return false;
+    switch (s.type) {
+      case 'VarDecl': case 'Using': {
+        const t = ex(s.init);
+        const secret = isSecretT(s._info && s._info.t);
+        if (t && level === 0 && !secret) leak(s.init, 'reveal() で取り出した値(またはそれを返す関数)を、unsafe { } の外へ持ち出しています');
+        const fresh = !!s.init && (s.init.type === 'Object' || s.init.type === 'Array' || t);
+        for (const n of namesOf(s.target ?? s.name)) declare(n, { level, tainted: t && level > 0 && !secret, fresh, secret });
+        return false;
+      }
+      case 'ExprStmt': return ex(s.expr);
+      case 'Return': {
+        const t = s.arg ? ex(s.arg) : false;
+        const frame = fns[fns.length - 1];
+        if (t && frame) ret(s.arg, frame);
+        return false;
+      }
+      case 'Throw': if (ex(s.arg)) leak(s.arg, 'reveal() で取り出した値を throw しています(エラーメッセージに出ます)'); return false;
+      case 'If': ex(s.test); { const a = block(s.cons), b = s.alt ? block(Array.isArray(s.alt) ? s.alt : [s.alt]) : false; return a || b; }
+      case 'While': ex(s.test); block(s.body); return false;
+      case 'For': {
+        const t = ex(s.iter);
+        scoped(() => {
+          for (const n of [s.name, s.name2].filter(Boolean)) declare(n, { level, tainted: t && level > 0 });
+          s.body.forEach(st);
+        });
+        return false;
+      }
+      case 'Unsafe': level++; try { block(s.body); } finally { level--; } return false;
+      case 'FnDecl': declare(s.name, { level, tainted: false }); fn(s); return false;
+      case 'Test': fn({ type: 'FnExpr', params: [], body: s.body }); return false;
+      case 'Defer': block(s.body); return false;
+      default: return false;
+    }
+  }
+  // 関数宣言は先に名前だけ登録しておく(後ろで宣言した関数を呼べるように)
+  for (const s of ast) if (s && s.type === 'FnDecl') declare(s.name, { level: 0, tainted: false });
+  ast.forEach(st);
 }
 
 // ═════════════════════════ 6. コード生成(JavaScript へ) ═════════════════════════
@@ -3458,7 +3670,7 @@ function genLines(stmts, ind) {
     if (G.module && s.exported) {
       const names = s.type === 'VarDecl'
         ? (typeof s.target === 'string' ? [s.target] : s.target.items.map((it) => it.name))
-        : s.type === 'TypeAlias' ? [] : [s.name];
+        : s.type === 'TypeAlias' ? (s._brand ? [s.name] : []) : [s.name];
       for (const n of names) out.push(`${ind}exports.${n} = ${n};`);
     }
   }
@@ -3472,7 +3684,8 @@ function genBlock(stmts, ind) {
 // 関数の本体。defer と ? があれば try で包む
 function genFnBlock(stmts, ind, isAsync = false, fnNode = null) {
   const hasTry = contains(stmts, 'Try'), hasDefer = contains(stmts, 'Defer');
-  const cov = fnNode && G.cov ? `${ind + IND}__cf(${covId('f', fnNode)});\n` : '';
+  // limit があるプログラムでは、関数の呼び出しも「繰り返し」として数える(再帰も止められるように)
+  const cov = (fnNode && G.cov ? `${ind + IND}__cf(${covId('f', fnNode)});\n` : '') + (fnNode && G.limits ? `${ind + IND}__tick();\n` : '');
   if (!hasTry && !hasDefer) {
     if (!cov) return genBlock(stmts, ind);
     const lines = genLines(stmts, ind + IND);
@@ -3509,7 +3722,8 @@ const propAccess = (path, k) => (/^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(k) ? `${path
 
 function genStmt(s, ind) {
   switch (s.type) {
-    case 'TypeAlias': case 'DeclareFn': case 'DeclareVar': case 'DeclareModule': case 'Capability': return '';
+    case 'TypeAlias': return s._brand ? `const ${s.name} = (value) => value;` : '';   // Branded 型の値を作る関数(実行時は何もしない)
+    case 'DeclareFn': case 'DeclareVar': case 'DeclareModule': case 'Capability': return '';
     case 'Test': {
       if (!G.tests) return '';
       const cov = G.cov;
@@ -3666,7 +3880,7 @@ function genExprInner(e, ind) {
     case 'Arrow': {
       const ps = `${e.async ? 'async ' : ''}(${genParams(e.params, ind)})`;
       if (Array.isArray(e.body)) return `${ps} => ${genFnBlock(e.body, ind, e.async, e)}`;
-      if (contains(e.body, 'Try') || G.cov) return `${ps} => ${genFnBlock([{ type: 'Return', arg: e.body, s: e.body.s, e: e.body.e }], ind, e.async, e)}`;
+      if (contains(e.body, 'Try') || G.cov || G.limits) return `${ps} => ${genFnBlock([{ type: 'Return', arg: e.body, s: e.body.s, e: e.body.e }], ind, e.async, e)}`;
       const b = genExpr(e.body, ind);
       return `${ps} => ${e.body.type === 'Object' ? `(${b})` : b}`;
     }
@@ -3848,11 +4062,13 @@ function schemaOf(ast, env = new Map(), depth = 0) {
     }
     case 'lit': return `{k:"lit",v:${JSON.stringify(ast.value)}}`;
     case 'readonly': return schemaOf(ast.t, env, depth);
+    case 'inter': { const base = ast.ts.find((x) => !(x.k === 'name' && x.name === 'Brand')); return base ? sub(base) : '{k:"any"}'; }
     case 'array': return `{k:"array",e:${sub(ast.elem)}}`;
     case 'opt': return `{k:"union",ts:[${sub(ast.t)},{k:"null"}]}`;
     case 'union': return `{k:"union",ts:[${ast.ts.map(sub).join(',')}]}`;
     case 'obj': return `{k:"obj",f:{${ast.fields.map((f) => `${JSON.stringify(f.name)}:[${sub(f.t)},${!!f.opt}]`).join(',')}}}`;
-    case 'fn': return '{k:"fn"}';
+    // 関数は「関数であること」だけ確かめ、戻り値は呼んだときに確かめる(引数は確かめない)
+    case 'fn': return ast.generics && ast.generics.length ? '{k:"fn",r:{k:"any"}}' : `{k:"fn",r:${sub(ast.ret)}}`;
   }
   return '{k:"any"}';
 }
@@ -3938,10 +4154,16 @@ const __check = (s, v, p, seen = new WeakSet()) => {
       if (v === null || typeof v !== 'object' || Array.isArray(v)) return bad('オブジェクト');
       if (seen.has(v)) return null;
       seen.add(v);
+      const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+      // プロトタイプ汚染の対策: 型に書いていない __proto__ / constructor / prototype は受け付けない
+      for (const k of ['__proto__', 'constructor', 'prototype']) {
+        if (own(v, k) && (k === '__proto__' || !own(s.f, k))) return p + ' に危険なキー ' + k + ' が含まれています';
+      }
       for (const k of Object.keys(s.f)) {
         const [t, opt] = s.f[k];
-        if (v[k] === undefined || (opt && v[k] === null)) { if (opt) continue; return p + '.' + k + ' がありません'; }
-        const r = __check(t, v[k], p + '.' + k, seen);
+        const val = own(v, k) ? v[k] : undefined;   // 継承したプロパティ(toString など)は「ない」とみなす
+        if (val === undefined || (opt && val === null)) { if (opt) continue; return p + '.' + k + ' がありません'; }
+        const r = __check(t, val, p + '.' + k, seen);
         if (r) return r;
       }
       return null;
@@ -3967,6 +4189,7 @@ class __Secret {
 }
 const __secret = (v) => (v instanceof __Secret ? v : new __Secret(v));
 const reveal = (s) => (s instanceof __Secret ? __Secret.reveal(s) : s);
+const declassify = (x) => x;   // reveal した値を unsafe の外へ出すと明示する(実行時は何もしない)
 const secretEquals = (a, b) => {
   const x = String(reveal(a)), y = String(reveal(b));
   let d = x.length ^ y.length;
@@ -4034,7 +4257,7 @@ const __L = [];
 const __tick = () => {
   for (const l of __L) {
     l.n++;
-    if (l.iterations != null && l.n > l.iterations) throw new __LimitError('繰り返しの回数が上限(' + l.iterations + ' 回)を超えました');
+    if (l.iterations != null && l.n > l.iterations) throw new __LimitError('繰り返し・呼び出しの回数が上限(' + l.iterations + ' 回)を超えました');
     if (l.time != null && (l.n & 127) === 0 && Date.now() - l.start > l.time) throw new __LimitError('実行時間が上限(' + l.time + 'ms)を超えました');
   }
 };
@@ -4340,6 +4563,17 @@ const __validate = (s, v) => { const r = __check(s, v, '値'); return r ? { ok: 
 const __wrapS = (s, v, seen = new WeakSet()) => {
   if (s.k === 'secret') return v instanceof __Secret ? v : new __Secret(v);
   if (s.k === 'ref') return __wrapS(__S[s.n], v, seen);
+  if (s.k === 'fn' && typeof v === 'function' && s.r && s.r.k !== 'any' && s.r.k !== 'void' && !v.__neoChecked) {
+    const f = v;
+    const w = function (...a) {
+      const r = f.apply(this, a);
+      const e = __check(s.r, r, '戻り値');
+      if (e) throw new TypeError('validate で確かめた関数の' + e);
+      return __wrapS(s.r, r);
+    };
+    w.__neoChecked = true;
+    return w;
+  }
   if (v === null || typeof v !== 'object' || seen.has(v) || Object.isFrozen(v)) return v;
   if (s.k === 'array') { seen.add(v); v.forEach((x, i) => { v[i] = __wrapS(s.e, x, seen); }); }
   else if (s.k === 'obj') { seen.add(v); for (const k of Object.keys(s.f)) if (v[k] !== undefined) v[k] = __wrapS(s.f[k][0], v[k], seen); }
@@ -5086,6 +5320,7 @@ const AUDIT_GROUPS = [
   ['unsafe', 'unsafe ブロック'],
   ['unsafe-call', '危険な関数の呼び出し'],
   ['reveal', 'secret の中身の取り出し(reveal)'],
+  ['declassify', 'reveal した値の持ち出し(declassify)'],
   ['nonnull', '! による null でないことの断言'],
   ['race', 'await の後での外の状態の書き換え(競合の可能性)'],
   ['capability-grant', '許可している権限(capability)'],

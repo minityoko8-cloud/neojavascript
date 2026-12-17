@@ -45,3 +45,11 @@ print(match 計算 { Ok(n) => "{n}", Err(e) => "止めました: {e}" })
 let id = 42
 let q = sql"SELECT * FROM users WHERE id = {id}"
 print(q.text, q.values)
+
+// ── Branded 型: 同じ number でも、ユーザー ID と商品 ID を取り違えない ──
+type UserId = number & Brand<"UserId">
+type ProductId = number & Brand<"ProductId">
+fn ユーザー名(id: UserId): string = "ユーザー{id}"
+let uid = UserId(7)
+print(ユーザー名(uid))
+// ユーザー名(ProductId(7)) や ユーザー名(7) は型エラー

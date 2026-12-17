@@ -236,6 +236,7 @@ const AUDIT_GROUPS = [
   ['unsafe', 'unsafe ブロック'],
   ['unsafe-call', '危険な関数の呼び出し'],
   ['reveal', 'secret の中身の取り出し(reveal)'],
+  ['declassify', 'reveal した値の持ち出し(declassify)'],
   ['nonnull', '! による null でないことの断言'],
   ['race', 'await の後での外の状態の書き換え(競合の可能性)'],
   ['capability-grant', '許可している権限(capability)'],

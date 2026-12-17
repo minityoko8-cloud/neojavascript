@@ -94,6 +94,7 @@ const BUILTINS = {
   todo: '(message?: string) => never',
   dbg: '<T>(value: T) => T',
   reveal: '<T>(s: secret<T>) => T',
+  declassify: '<T>(value: T) => T',
   secretEquals: '(a: secret<string>, b: secret<string>) => boolean',
   hash: '(s: secret<string> | string) => string',
   diff: '<T>(before: T, after: T) => Change[]',
@@ -128,7 +129,7 @@ const VALIDATORS = new Set(['validate', 'parse']);
 // テストで場所(ファイル:行)を伝える関数
 const LOCATED = new Set(['assert', 'assertEqual', 'assertThrows']);
 // unsafe { } の中でだけ使える、危ない組み込み関数
-const UNSAFE_BUILTINS = new Set(['reveal', 'rawHtml']);
+const UNSAFE_BUILTINS = new Set(['reveal', 'rawHtml', 'declassify']);
 // 機密情報らしいプロパティ名(--audit で secret<string> にするよう勧める)
 const SECRET_NAME = /pass(word|wd)?$|token|secret|api_?key|credential|private_?key/i;
 // @derive で作れるメソッド

@@ -159,6 +159,63 @@ const stops = [
   ['関数の外の ? が null', 'let n = [1].find(x => x > 5)?\nprint(n)', 'null だったので止めました'],
 ];
 
+// ── 安全性の仕様の確認(secret の伝播・reveal の流れ・limit・validate)──
+ok.push(
+  ['secret: コピー・オブジェクト・配列・関数・クロージャ', 'let p: secret<string> = "abc"\nlet c = p\nfn id(x) = x\nlet f = () => p\nprint(c, { p: p }, [p], id(p), f())', "[SECRET] { p: [SECRET] } [ [SECRET] ] [SECRET] [SECRET]"],
+  ['secret: JSON と例外', 'let p: secret<string> = "abc"\nprint(JSON.stringify({ p: p }))\nmatch catching(() => { throw Error(p) }) { Ok(_) => print("ok"), Err(e) => print(e) }', '{"p":"[SECRET]"}\n[SECRET]'],
+  ['reveal: 関数に渡す・比較・secret に戻す・declassify', `let p: secret<string> = "abc"
+fn use(s: string): number = s.length
+let ok = false
+let back: secret<string> = "x"
+let n = 0
+unsafe {
+  let cfg = { pw: reveal(p) }
+  n = use(cfg.pw)
+  ok = reveal(p) == "abc"
+  back = reveal(p).toUpperCase()
+  n = n + reveal(p).length
+  let first = declassify(reveal(p).slice(0, 1))
+  ok = ok && first == "a"
+}
+fn token(): secret<string> {
+  unsafe { return reveal(p) }
+}
+print(ok, n, back, token())`, 'true 6 [SECRET] [SECRET]'],
+  ['limit: 再帰も止める', 'fn rec(n: number): number = if n == 0 { 0 } else { 1 + rec(n - 1) }\nmatch catching(() => limit { iterations: 100 } { rec(100000) }) { Ok(_) => print("ok"), Err(e) => print(e) }', '繰り返し・呼び出しの回数が上限(100 回)を超えました'],
+  ['validate: __proto__ を拒否', 'type U = { name: string }\nprint(parse<U>(\'{"name":"x","__proto__":{"a":1}}\').ok, parse<U>(\'{"name":"x","extra":1}\').ok)', 'false true'],
+  ['validate: 入れ子の constructor を拒否', 'type U = { inner: { a: number } }\nmatch parse<U>(\'{"inner":{"a":1,"constructor":{"prototype":{}}}}\') { Ok(_) => print("ok"), Err(e) => print(e) }', '値.inner に危険なキー constructor が含まれています'],
+  ['validate: 継承したプロパティは無いとみなす', 'type T = { toString: string }\nmatch parse<T>(\'{}\') { Ok(_) => print("ok"), Err(e) => print(e) }', '値.toString がありません'],
+);
+stops.push(
+  ['validate した関数の戻り値', 'type H = { run: (n: number) => string }\nlet o: unknown = { run: (n: number) => n * 2 }\nmatch validate<H>(o) { Ok(v) => print(v.run(1)), Err(e) => print(e) }', '戻り値 は string のはずですが', true],
+);
+ok.push(['validate した関数(正しい戻り値)', 'type H = { run: (n: number) => number }\nlet o: unknown = { run: (n: number) => n * 2 }\nmatch validate<H>(o) { Ok(v) => print(v.run(4)), Err(e) => print(e) }', '8']);
+bad.push(
+  ['reveal: 外の変数へ', 'let p: secret<string> = "abc"\nlet out = ""\nunsafe { out = reveal(p) }', '外の変数 out に入れています'],
+  ['reveal: 外の配列へ', 'let p: secret<string> = "abc"\nlet xs = [""]\nunsafe {\n  let v = reveal(p)\n  xs[0] = v\n}', '外にある xs に入れています'],
+  ['reveal: push で外へ', 'let p: secret<string> = "abc"\nlet log: string[] = []\nunsafe { log.push("pw=" + reveal(p)) }', 'log に .push() で入れています'],
+  ['reveal: 関数から返す', 'let p: secret<string> = "abc"\nfn get(): string {\n  unsafe { return reveal(p) }\n}', '関数から返しています'],
+  ['reveal: print', 'let p: secret<string> = "abc"\nunsafe { print(reveal(p)) }', 'print() に渡しています'],
+  ['reveal: throw', 'let p: secret<string> = "abc"\nunsafe { throw reveal(p) }', 'throw しています'],
+  ['reveal: html に埋め込む', 'let p: secret<string> = "abc"\nunsafe {\n  let h = html"<p>{reveal(p)}</p>"\n}', 'html"..." に埋め込んでいます'],
+  ['reveal: クロージャで外へ', 'let p: secret<string> = "abc"\nlet keep = () => ""\nunsafe {\n  let s = reveal(p)\n  keep = () => s\n}', '外の変数 keep に入れています'],
+  ['reveal: unsafe を含む関数を外へ', 'let p: secret<string> = "abc"\nlet f = () => { unsafe { return reveal(p) } }', 'unsafe { } の外へ持ち出しています'],
+  ['declassify は unsafe の中だけ', 'let x = declassify(1)', 'unsafe { } の中でだけ'],
+);
+
+// ── Branded 型 ──
+const BRAND = 'type UserId = number & Brand<"UserId">\ntype ProductId = number & Brand<"ProductId">\nfn getUser(id: UserId): string = "user{id}"\n';
+ok.push(
+  ['Brand: 作って使う', BRAND + 'let id = UserId(42)\nlet n: number = id\nprint(getUser(id), id + 1, n, id == UserId(42))', 'user42 43 42 true'],
+  ['Brand: 配列と parse', BRAND + 'let ids: UserId[] = [UserId(1), UserId(2)]\nmatch parse<UserId>("5") { Ok(v) => print(getUser(v), ids), Err(e) => print(e) }', 'user5 [ 1, 2 ]'],
+);
+bad.push(
+  ['Brand: 別の Brand', BRAND + 'getUser(ProductId(1))', 'UserId 型が必要ですが、ProductId 型'],
+  ['Brand: ただの number', BRAND + 'getUser(42)', 'getUser(UserId(42))'],
+  ['Brand: 別の Brand と比べる', BRAND + 'print(UserId(1) == ProductId(1))', '常に false'],
+  ['Brand: & の誤用', 'type X = number & string', 'Brand<"名前"> の形でだけ'],
+);
+
 module.exports = { ok, bad, stops };
 
 // ── 第3弾:開発を便利にする機能 ──

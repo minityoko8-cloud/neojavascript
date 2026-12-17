@@ -25,14 +25,17 @@
   let 結果 = ((__t) => { const __n = ({ ...__t, age: 21, city: "大阪" }); return { value: __n, changes: diff(__t, __n) }; })(会員);
   print(showChanges(結果.changes));
   print("元に戻す:", applyChanges(結果.value, 結果.changes, "undo"));
-  let 計算 = catching(() => __limit({ iterations: 10000, time: 1000 }, () => {
-    let n = 0;
-    while (true) {
-      __tick();
-      n += 1;
-    }
-    return n;
-  }));
+  let 計算 = catching(() => {
+    __tick();
+    return __limit({ iterations: 10000, time: 1000 }, () => {
+      let n = 0;
+      while (true) {
+        __tick();
+        n += 1;
+      }
+      return n;
+    });
+  });
   print(((__v) => {
     if (__v != null && typeof __v === "object" && __v.ok === true) {
       const n = __v.value;
@@ -47,4 +50,12 @@
   let id = 42;
   let q = __sql(["SELECT * FROM users WHERE id = ", ""], [id]);
   print(q.text, q.values);
+  const UserId = (value) => value;
+  const ProductId = (value) => value;
+  function ユーザー名(id) {
+    __tick();
+    return `ユーザー${id}`;
+  }
+  let uid = UserId(7);
+  print(ユーザー名(uid));
 }

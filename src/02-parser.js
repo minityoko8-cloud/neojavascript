@@ -349,10 +349,18 @@ class Parser {
   type() {
     const first = this.peek();
     this.eat('|');   // type X = | A | B のように先頭の | も書ける
-    const ts = [this.typePostfix()];
-    while (this.eat('|')) ts.push(this.typePostfix());
+    const ts = [this.typeInter()];
+    while (this.eat('|')) ts.push(this.typeInter());
     if (ts.length === 1) return ts[0];
     return { k: 'union', ts, s: first.start, e: this.prevEnd() };
+  }
+  // number & Brand<"UserId"> のような型(& は Brand と組み合わせるときだけ使える)
+  typeInter() {
+    const first = this.peek();
+    const ts = [this.typePostfix()];
+    while (this.eat('&')) ts.push(this.typePostfix());
+    if (ts.length === 1) return ts[0];
+    return { k: 'inter', ts, s: first.start, e: this.prevEnd() };
   }
   typePostfix() {
     const first = this.peek();

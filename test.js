@@ -110,12 +110,12 @@ print(show(await api.get<User>("/slow", { timeoutMs: 50 })))`, 'OK 太郎\nNG 20
       console.log(`✗ [OK] ${name}: ${e.message}`);
     }
   }
-  for (const [name, src, want] of stops || []) {
+  for (const [name, src, want, noLoc] of stops || []) {
     try {
       const got = await run(compile(src));
       fail++; console.log(`✗ [止まる] ${name}: 止まらなかった(出力 ${JSON.stringify(got)})`);
     } catch (e) {
-      if (String(e && e.message).includes(want) && e.loc) pass++;
+      if (String(e && e.message).includes(want) && (e.loc || noLoc)) pass++;
       else { fail++; console.log(`✗ [止まる] ${name}: ${e && e.message}`); }
     }
   }

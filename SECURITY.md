@@ -15,6 +15,8 @@ Please report security issues privately via **Security → Report a vulnerabilit
 
 ## 保証の範囲 / What NeoJavascript does and does not guarantee
 
+機能ごとの詳しい仕様(`secret<T>` の伝播、`reveal()` の追跡、`limit`・`validate<T>()` の限界)は [docs/安全性の仕様.md](docs/安全性の仕様.md) を見てください。
+
 型チェックを通ったコードについて、NeoJavascript は次のことを確かめます。
 
 - 型の食い違いがないこと

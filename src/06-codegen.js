@@ -43,7 +43,7 @@ function genLines(stmts, ind) {
     if (G.module && s.exported) {
       const names = s.type === 'VarDecl'
         ? (typeof s.target === 'string' ? [s.target] : s.target.items.map((it) => it.name))
-        : s.type === 'TypeAlias' ? [] : [s.name];
+        : s.type === 'TypeAlias' ? (s._brand ? [s.name] : []) : [s.name];
       for (const n of names) out.push(`${ind}exports.${n} = ${n};`);
     }
   }
@@ -57,7 +57,8 @@ function genBlock(stmts, ind) {
 // 関数の本体。defer と ? があれば try で包む
 function genFnBlock(stmts, ind, isAsync = false, fnNode = null) {
   const hasTry = contains(stmts, 'Try'), hasDefer = contains(stmts, 'Defer');
-  const cov = fnNode && G.cov ? `${ind + IND}__cf(${covId('f', fnNode)});\n` : '';
+  // limit があるプログラムでは、関数の呼び出しも「繰り返し」として数える(再帰も止められるように)
+  const cov = (fnNode && G.cov ? `${ind + IND}__cf(${covId('f', fnNode)});\n` : '') + (fnNode && G.limits ? `${ind + IND}__tick();\n` : '');
   if (!hasTry && !hasDefer) {
     if (!cov) return genBlock(stmts, ind);
     const lines = genLines(stmts, ind + IND);
@@ -94,7 +95,8 @@ const propAccess = (path, k) => (/^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(k) ? `${path
 
 function genStmt(s, ind) {
   switch (s.type) {
-    case 'TypeAlias': case 'DeclareFn': case 'DeclareVar': case 'DeclareModule': case 'Capability': return '';
+    case 'TypeAlias': return s._brand ? `const ${s.name} = (value) => value;` : '';   // Branded 型の値を作る関数(実行時は何もしない)
+    case 'DeclareFn': case 'DeclareVar': case 'DeclareModule': case 'Capability': return '';
     case 'Test': {
       if (!G.tests) return '';
       const cov = G.cov;
@@ -251,7 +253,7 @@ function genExprInner(e, ind) {
     case 'Arrow': {
       const ps = `${e.async ? 'async ' : ''}(${genParams(e.params, ind)})`;
       if (Array.isArray(e.body)) return `${ps} => ${genFnBlock(e.body, ind, e.async, e)}`;
-      if (contains(e.body, 'Try') || G.cov) return `${ps} => ${genFnBlock([{ type: 'Return', arg: e.body, s: e.body.s, e: e.body.e }], ind, e.async, e)}`;
+      if (contains(e.body, 'Try') || G.cov || G.limits) return `${ps} => ${genFnBlock([{ type: 'Return', arg: e.body, s: e.body.s, e: e.body.e }], ind, e.async, e)}`;
       const b = genExpr(e.body, ind);
       return `${ps} => ${e.body.type === 'Object' ? `(${b})` : b}`;
     }
@@ -433,11 +435,13 @@ function schemaOf(ast, env = new Map(), depth = 0) {
     }
     case 'lit': return `{k:"lit",v:${JSON.stringify(ast.value)}}`;
     case 'readonly': return schemaOf(ast.t, env, depth);
+    case 'inter': { const base = ast.ts.find((x) => !(x.k === 'name' && x.name === 'Brand')); return base ? sub(base) : '{k:"any"}'; }
     case 'array': return `{k:"array",e:${sub(ast.elem)}}`;
     case 'opt': return `{k:"union",ts:[${sub(ast.t)},{k:"null"}]}`;
     case 'union': return `{k:"union",ts:[${ast.ts.map(sub).join(',')}]}`;
     case 'obj': return `{k:"obj",f:{${ast.fields.map((f) => `${JSON.stringify(f.name)}:[${sub(f.t)},${!!f.opt}]`).join(',')}}}`;
-    case 'fn': return '{k:"fn"}';
+    // 関数は「関数であること」だけ確かめ、戻り値は呼んだときに確かめる(引数は確かめない)
+    case 'fn': return ast.generics && ast.generics.length ? '{k:"fn",r:{k:"any"}}' : `{k:"fn",r:${sub(ast.ret)}}`;
   }
   return '{k:"any"}';
 }
@@ -523,10 +527,16 @@ const __check = (s, v, p, seen = new WeakSet()) => {
       if (v === null || typeof v !== 'object' || Array.isArray(v)) return bad('オブジェクト');
       if (seen.has(v)) return null;
       seen.add(v);
+      const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+      // プロトタイプ汚染の対策: 型に書いていない __proto__ / constructor / prototype は受け付けない
+      for (const k of ['__proto__', 'constructor', 'prototype']) {
+        if (own(v, k) && (k === '__proto__' || !own(s.f, k))) return p + ' に危険なキー ' + k + ' が含まれています';
+      }
       for (const k of Object.keys(s.f)) {
         const [t, opt] = s.f[k];
-        if (v[k] === undefined || (opt && v[k] === null)) { if (opt) continue; return p + '.' + k + ' がありません'; }
-        const r = __check(t, v[k], p + '.' + k, seen);
+        const val = own(v, k) ? v[k] : undefined;   // 継承したプロパティ(toString など)は「ない」とみなす
+        if (val === undefined || (opt && val === null)) { if (opt) continue; return p + '.' + k + ' がありません'; }
+        const r = __check(t, val, p + '.' + k, seen);
         if (r) return r;
       }
       return null;
@@ -552,6 +562,7 @@ class __Secret {
 }
 const __secret = (v) => (v instanceof __Secret ? v : new __Secret(v));
 const reveal = (s) => (s instanceof __Secret ? __Secret.reveal(s) : s);
+const declassify = (x) => x;   // reveal した値を unsafe の外へ出すと明示する(実行時は何もしない)
 const secretEquals = (a, b) => {
   const x = String(reveal(a)), y = String(reveal(b));
   let d = x.length ^ y.length;
@@ -619,7 +630,7 @@ const __L = [];
 const __tick = () => {
   for (const l of __L) {
     l.n++;
-    if (l.iterations != null && l.n > l.iterations) throw new __LimitError('繰り返しの回数が上限(' + l.iterations + ' 回)を超えました');
+    if (l.iterations != null && l.n > l.iterations) throw new __LimitError('繰り返し・呼び出しの回数が上限(' + l.iterations + ' 回)を超えました');
     if (l.time != null && (l.n & 127) === 0 && Date.now() - l.start > l.time) throw new __LimitError('実行時間が上限(' + l.time + 'ms)を超えました');
   }
 };
@@ -925,6 +936,17 @@ const __validate = (s, v) => { const r = __check(s, v, '値'); return r ? { ok: 
 const __wrapS = (s, v, seen = new WeakSet()) => {
   if (s.k === 'secret') return v instanceof __Secret ? v : new __Secret(v);
   if (s.k === 'ref') return __wrapS(__S[s.n], v, seen);
+  if (s.k === 'fn' && typeof v === 'function' && s.r && s.r.k !== 'any' && s.r.k !== 'void' && !v.__neoChecked) {
+    const f = v;
+    const w = function (...a) {
+      const r = f.apply(this, a);
+      const e = __check(s.r, r, '戻り値');
+      if (e) throw new TypeError('validate で確かめた関数の' + e);
+      return __wrapS(s.r, r);
+    };
+    w.__neoChecked = true;
+    return w;
+  }
   if (v === null || typeof v !== 'object' || seen.has(v) || Object.isFrozen(v)) return v;
   if (s.k === 'array') { seen.add(v); v.forEach((x, i) => { v[i] = __wrapS(s.e, x, seen); }); }
   else if (s.k === 'obj') { seen.add(v); for (const k of Object.keys(s.f)) if (v[k] !== undefined) v[k] = __wrapS(s.f[k][0], v[k], seen); }

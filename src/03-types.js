@@ -91,6 +91,7 @@ function typeStr(t) {
     }
     case 'promise': return `Promise<${typeStr(t.t)}>`;
     case 'secret': return `secret<${typeStr(t.t)}>`;
+    case 'brand': return `${typeStr(t.t)} & Brand<${JSON.stringify(t.b)}>`;
     case 'untrusted': return `untrusted<${typeStr(t.t)}>`;
     case 'object': {
       if (!t.fields.size) return '{}';
@@ -135,7 +136,7 @@ function freeVars(t, acc = new Set()) {
   switch (t.k) {
     case 'var': acc.add(t); break;
     case 'array': freeVars(t.elem, acc); break;
-    case 'promise': case 'secret': case 'untrusted': freeVars(t.t, acc); break;
+    case 'promise': case 'secret': case 'untrusted': case 'brand': freeVars(t.t, acc); break;
     case 'object': for (const f of t.fields.values()) freeVars(f.t, acc); break;
     case 'fn': t.params.forEach((p) => freeVars(p, acc)); if (t.rest) freeVars(t.rest, acc); freeVars(t.ret, acc); break;
     case 'union': t.ts.forEach((x) => freeVars(x, acc)); break;
@@ -150,6 +151,7 @@ function copyType(t, map) {
     case 'array': return { ...t, elem: copyType(t.elem, map) };
     case 'promise': return promiseT(copyType(t.t, map));
     case 'secret': case 'untrusted': return { k: t.k, t: copyType(t.t, map) };
+    case 'brand': return { ...t, t: copyType(t.t, map) };
     case 'object': return { ...t, fields: new Map([...t.fields].map(([n, f]) => [n, { ...f, t: copyType(f.t, map) }])), aliasArgs: t.aliasArgs && t.aliasArgs.map((a) => copyType(a, map)) };
     case 'fn': return { ...t, params: t.params.map((p) => copyType(p, map)), rest: t.rest && copyType(t.rest, map), ret: copyType(t.ret, map) };
     case 'union': {

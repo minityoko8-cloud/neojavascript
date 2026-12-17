@@ -2,7 +2,7 @@
 
 **English summary** — NeoJavascript is a small, statically-typed language that compiles to JavaScript.
 Its goal is a language where *doing something dangerous requires an explicit reason and permission*:
-type inference with discriminated unions and exhaustive `match`, `Result` and `?`, `untrusted<T>` / `validate<T>()` for outside data,
+type inference with discriminated unions and exhaustive `match`, `Result` and `?`, `untrusted<T>` / `validate<T>()` for outside data, branded types,
 `secret<T>` values that never leak into logs, auto-escaping `html"..."` and parameterized `sql"..."` templates,
 capabilities (`requires Network`), `unsafe` blocks, and an `--audit` mode.
 It ships as a single file (`neojs.js`) that runs on Node.js and in the browser, with a formatter, doc generator, test runner, coverage, Language Server and a VS Code extension.
@@ -103,6 +103,7 @@ main.njs:8:11
 | `type User = { ... }` / `type Pair<A, B> = { ... }` | 型に名前を付ける(ジェネリックも可) |
 | `fn first<T>(xs: T[]): T?` | ジェネリクス |
 | `enum Color { Red, Green }` | 列挙型(`Color.Red` は `"Red"`) |
+| `type UserId = number & Brand<"UserId">` | Branded 型(`UserId(42)` で作る。ただの `number` や別の Branded 型とは混ざらない) |
 
 ### 判別可能な Union 型と網羅性チェック
 
@@ -363,6 +364,8 @@ fn loadData(): Result<string, string> requires FileRead, Network { ... }
 
 ## 安全機能
 
+それぞれの機能が「何を保証し、何を保証しないか」の詳しい仕様は [docs/安全性の仕様.md](docs/安全性の仕様.md) にまとめています。
+
 ### secret<T>(機密情報)
 
 ```
@@ -396,11 +399,20 @@ diff(before, after)                                  // 2つの値の違い
 limit { iterations: 10000, time: 5000 } { processData() }
 ```
 
-ループの回数(呼び出した関数の中のループも含む)と実行時間に上限を付け、超えたら例外にします。`catching()` で `Result` にできます。
+ループと関数呼び出しの回数(再帰も含む)と実行時間に上限を付け、超えたら例外にします。`catching()` で `Result` にできます。外部の JavaScript 関数の中までは止められません([制限できる範囲](docs/安全性の仕様.md#3-limit-の保証範囲))。
 
 ### unsafe と @unsafe
 
-危険な操作は `unsafe { }` の中でだけ使えます。組み込みでは `reveal()` と `rawHtml()` が対象で、自分の関数や `declare fn` にも `@unsafe` を付けられます。
+危険な操作は `unsafe { }` の中でだけ使えます。組み込みでは `reveal()`・`rawHtml()`・`declassify()` が対象で、自分の関数や `declare fn` にも `@unsafe` を付けられます。
+
+`reveal()` で取り出した値は、`unsafe { }` の外へ持ち出せません(外の変数への代入、`return`、`print`、`throw` などはエラー)。関数に引数として渡すのは OK です。どうしても外へ出すときは `declassify(値)` で明示します。
+
+```
+unsafe {
+  connect({ user: "app", password: reveal(password) })   // OK: 関数に渡して使う
+  leaked = reveal(password)                               // エラー: unsafe の外の変数に入れている
+}
+```
 
 ### 厳格モード
 

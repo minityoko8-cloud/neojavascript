@@ -140,6 +140,17 @@ class TypeChecker {
       case 'array': return arrT(this.resolve(ast.elem));
       case 'opt': return nullable(this.resolve(ast.t));
       case 'union': return makeUnion(ast.ts.map((x) => this.resolve(x)));
+      case 'inter': {
+        // number & Brand<"UserId"> — 中身は number だが、ほかの number とは区別される型
+        const isBrand = (x) => x.k === 'name' && x.name === 'Brand';
+        const brands = ast.ts.filter(isBrand), rest = ast.ts.filter((x) => !isBrand(x));
+        const b = brands[0];
+        if (brands.length !== 1 || rest.length !== 1 || !b.args || b.args.length !== 1 || b.args[0].k !== 'lit' || b.args[0].base !== 'string') {
+          this.error(ast, '& は 型 & Brand<"名前"> の形でだけ使えます', { hints: ['type UserId = number & Brand<"UserId">'] });
+          return PRIM.any;
+        }
+        return { k: 'brand', t: this.resolve(rest[0]), b: b.args[0].value };
+      }
       case 'readonly': {
         const t = prune(this.resolve(ast.t));
         if (t.k === 'array') return { ...t, ro: true, name: undefined };
@@ -277,6 +288,10 @@ class TypeChecker {
     if (dst.k === 'untrusted') return this.assign(src.k === 'untrusted' ? src.t : src, dst.t);
     if (src.k === 'untrusted') return false;
     if (src.k === 'secret' || dst.k === 'secret') return src.k === dst.k && this.assign(src.t, dst.t);
+    // Branded 型: UserId は number として使えるが、number や ProductId を UserId としては使えない
+    if (src.k === 'brand' && dst.k === 'brand') return src.b === dst.b && this.assign(src.t, dst.t);
+    if (dst.k === 'brand') return false;
+    if (src.k === 'brand') return this.assign(src.t, dst);
     if (src.k === 'lit') {
       if (dst.k === 'lit') return dst.base === src.base && dst.value === src.value;
       return dst.k === src.base;
@@ -364,6 +379,7 @@ class TypeChecker {
     const fixes = [];
     const dflt = (t) => ({ string: '""', number: '0', boolean: 'false', array: '[]' }[kindOf(t)] ?? '代わりの値');
     if (s.k === 'promise' && this.test(s.t, d)) fixes.push(`await ${code}`);
+    if (d.k === 'brand' && d.name && s.k !== 'brand' && this.test(s, d.t)) fixes.push(`${d.name}(${code})`);   // Branded 型の値を作る
     else if (s.k === 'secret' && this.test(s.t, d)) fixes.push(`reveal(${code})`);
     else if (s.k === 'untrusted') fixes.push(`validate<${typeStr(d)}>(${code})?`, `if ${code} is ${typeStr(d)} { ... }`);
     else if (kindOf(s) === 'string' && this.test(PRIM.number, d)) fixes.push(`Number(${code})`, `parseFloat(${code})`);
@@ -554,7 +570,12 @@ class TypeChecker {
         Object.assign(shell, t, { name: s.name });
       } else {
         const t = prune(this.resolve(s.t));
-        info.t = t.k === 'fn' ? { ...t, name: s.name } : t;
+        info.t = t.k === 'fn' || t.k === 'brand' ? { ...t, name: s.name } : t;
+        // type UserId = number & Brand<"UserId"> なら、UserId(42) で値を作れるようにする
+        if (t.k === 'brand' && !this.scopes[this.scopes.length - 1].has(s.name)) {
+          s._brand = true;
+          this.def(s.name, { t: fnT([t.t], info.t, { min: 1, names: ['value'] }), kind: 'fn' }, { s: s.nameS, e: s.nameE }, 'function', s.doc);
+        }
       }
       const derives = this.derives(s, info.t);
       if (derives) info.t.derives = derives;
@@ -783,7 +804,7 @@ class TypeChecker {
         if (s.annot) {
           const t = this.resolve(s.annot);
           this.expect(this.infer(s.init, t), t, s.init, `変数 ${s.target}`, { cause: `変数 ${s.target} は ${typeStr(t)} 型と書かれています`, wrap: s });
-          this.def(s.target, { t, kind: s.kind, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
+          s._info = this.def(s.target, { t, kind: s.kind, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
         } else {
           const start = varCounter;
           const t = this.infer(s.init);
@@ -793,7 +814,7 @@ class TypeChecker {
             const vars = [...freeVars(t)].filter((v) => v.id > start);
             if (vars.length) scheme = { vars: new Set(vars), t };
           }
-          this.def(s.target, { t, kind: s.kind, scheme, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
+          s._info = this.def(s.target, { t, kind: s.kind, scheme, deprecated }, { s: s.nameS, e: s.nameE }, s.kind, s.doc);
         }
         break;
       }
@@ -1329,10 +1350,13 @@ class TypeChecker {
       const r = this.infer(e.right, stripNull(l));
       return this.join([stripNull(l), r]);
     }
-    const l = this.infer(e.left);
-    const r = this.infer(e.right, op === '==' || op === '!=' ? l : null);
-    const lk = kindOf(l), rk = kindOf(r);
+    let l = this.infer(e.left);
+    let r = this.infer(e.right, op === '==' || op === '!=' ? l : null);
     if (op === '==' || op === '!=') { this.comparable(l, r, e, op); return PRIM.boolean; }
+    // Branded 型の計算は中身の型で行う(UserId + 1 は number)
+    const unbrand = (t) => { t = prune(t); return t.k === 'brand' ? unbrand(t.t) : t; };
+    l = unbrand(l); r = unbrand(r);
+    const lk = kindOf(l), rk = kindOf(r);
     if (lk === 'unit' || rk === 'unit') return this.unitOp(e, op, prune(l), prune(r));
     if (op === '+') {
       if (lk === 'secret' || rk === 'secret') { this.error(e, 'secret の値は + でつなげられません'); return PRIM.string; }
@@ -1451,7 +1475,7 @@ class TypeChecker {
     if (calleeInfo?.kind === 'builtin' && LOCATED.has(e.callee.name)) e._located = calleeInfo.t.params.length;
     if (calleeInfo && (calleeInfo.unsafe || (calleeInfo.kind === 'builtin' && UNSAFE_BUILTINS.has(e.callee.name)))) {
       if (!this.unsafeDepth) this.error(e.callee, `${e.callee.name}() は危険な操作なので、unsafe { } の中でだけ使えます`, { hints: [`unsafe { ${this.code(e) || '...'} }`] });
-      this.note(e.callee.name === 'reveal' ? 'reveal' : 'unsafe-call', e, `${e.callee.name}() を使っています`, 'info');
+      this.note(e.callee.name === 'reveal' ? 'reveal' : e.callee.name === 'declassify' ? 'declassify' : 'unsafe-call', e, `${e.callee.name}() を使っています`, e.callee.name === 'declassify' ? 'medium' : 'info');
     }
     if (calleeInfo?.kind === 'builtin' && e.callee.name === 'dbg' && e.args[0]) e._dbg = { node: e.args[0] };
     let ct = prune(this.infer(e.callee));
@@ -1742,6 +1766,7 @@ class TypeChecker {
   }
   memberOf(t, e) {
     t = prune(t);
+    if (t.k === 'brand') return this.memberOf(t.t, e);
     const p = e.prop;
     const here = { s: e.propS ?? e.s, e: e.e };
     const fromTable = (table, elem, ro) => {
@@ -1880,6 +1905,7 @@ function typecheck(ast, src = '', opts = {}) {
   const tc = new TypeChecker(src, opts);
   tc.scopes.push(new Map());
   tc.stmts(ast);
+  if (!tc.errors.length) checkRevealFlow(ast, tc);   // reveal() した値が unsafe の外へ出ていないか
   if (tc.audited) {
     for (const w of tc.warnings) tc.errors.push({ ...w, msg: `[audited] ${w.msg}` });
     for (const a of tc.audit) if (a.level !== 'info') tc.errors.push({ s: a.s, e: a.e, msg: `[audited] ${a.msg}(audited ではすべて解消する必要があります)` });
@@ -1895,6 +1921,7 @@ function typecheck(ast, src = '', opts = {}) {
     }
     if (s.type === 'Enum') { values.set(s.name, tc.lookup(s.name)); types.set(s.name, tc.lookup('@' + s.name)); }
     if (s.type === 'TypeAlias') types.set(s.name, tc.lookup('@' + s.name));
+    if (s.type === 'TypeAlias' && s._brand) values.set(s.name, tc.lookup(s.name));
   }
   const fix = (list) => list.sort((a, b) => a.s - b.s).map((x) => ({ ...x, ...lineCol(src, x.s) }));
   const warnings = fix(tc.warnings);
