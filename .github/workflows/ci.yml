@@ -26,5 +26,9 @@ jobs:
         run: node test.js
       - name: LSP tests
         run: node test-lsp.js
+      - name: Security tests (adversarial)
+        run: node test-security.js
+      - name: Fuzz tests
+        run: node test-fuzz.js 5000
       - name: Formatter check (examples)
         run: node neojs.js examples --format --check

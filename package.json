@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "node build.js",
-    "test": "node test.js && node test-lsp.js"
+    "test": "node test.js && node test-lsp.js && node test-security.js && node test-fuzz.js"
   },
   "engines": {
     "node": ">=18"

@@ -123,7 +123,24 @@ const BUILTINS = {
   Infinity: 'number',
   undefined: 'void',
 };
-for (const n of ['console', 'Object', 'Array', 'Date', 'Map', 'Set', 'Error', 'Symbol', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'globalThis', 'window', 'document', 'require', 'process', 'module', 'exports']) BUILTINS[n] = 'any';
+for (const n of ['console', 'Object', 'Array', 'Date', 'Map', 'Set', 'Error', 'Symbol', 'globalThis', 'window', 'self', 'document', 'require', 'process', 'module', 'exports']) BUILTINS[n] = 'any';
+// 文字列をコードとして実行させないよう、タイマーは関数だけを受け取る
+BUILTINS.setTimeout = '(f: () => void, ms?: number) => any';
+BUILTINS.setInterval = '(f: () => void, ms?: number) => any';
+BUILTINS.clearTimeout = '(id: any) => void';
+BUILTINS.clearInterval = '(id: any) => void';
+// 権限のチェックを通らずに何でもできてしまう「抜け道」。unsafe { } の中でだけ使える
+const AMBIENT = new Set(['globalThis', 'window', 'self', 'document', 'require', 'process', 'module', 'exports']);
+// any の値で使うと、任意のコードの実行やプロトタイプの書き換えにつながるプロパティ
+const DANGEROUS_PROPS = new Set(['constructor', '__proto__', 'prototype', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']);
+const DANGEROUS_OBJECT_FNS = new Set(['setPrototypeOf', 'getPrototypeOf', 'defineProperty', 'defineProperties', 'create']);
+// Node.js の組み込みモジュールを直接読み込むときに必要な権限
+const NODE_MODULE_CAPS = {
+  fs: ['FileRead', 'FileWrite'], 'fs/promises': ['FileRead', 'FileWrite'],
+  http: ['Network'], https: ['Network'], http2: ['Network'], net: ['Network'], tls: ['Network'], dgram: ['Network'], dns: ['Network'],
+  child_process: ['Process'], cluster: ['Process'], worker_threads: ['Process'], vm: ['Process'], v8: ['Process'], inspector: ['Process'], module: ['Process'],
+  process: ['Process', 'Env'], os: ['Env'],
+};
 // validate<T>(x) / parse<T>(json) は型引数から実行時の検証コードを作る特別な関数
 const VALIDATORS = new Set(['validate', 'parse']);
 // テストで場所(ファイル:行)を伝える関数

@@ -52,7 +52,16 @@ class Parser {
     return body;
   }
 
-  block() {
+  // 入れ子の深さを数える(深すぎるとスタックがあふれるので、その前に止める)
+  nest(f) {
+    this.depth = (this.depth || 0) + 1;
+    try {
+      if (this.depth > MAX_NEST) this.fail(this.peek(), `入れ子が深すぎます(${MAX_NEST} 段まで)。関数や変数に分けてください`);
+      return f();
+    } finally { this.depth--; }
+  }
+  block() { return this.nest(() => this.blockInner()); }
+  blockInner() {
     this.expect('{');
     const body = [];
     while (!this.at('}')) {
@@ -346,7 +355,8 @@ class Parser {
   // ── 型の構文 ──
   // number / "ok" / string[] / string? / A | B / { readonly id: number, name?: string }
   // (number) => string / <T>(x: T) => T / Promise<T> / Result<T, E> / readonly T[]
-  type() {
+  type() { return this.nest(() => this.typeInner()); }
+  typeInner() {
     const first = this.peek();
     this.eat('|');   // type X = | A | B のように先頭の | も書ける
     const ts = [this.typeInter()];
@@ -530,7 +540,8 @@ class Parser {
     return this.expr();
   }
 
-  expr(minBp = 0) {
+  expr(minBp = 0) { return this.nest(() => this.exprInner(minBp)); }
+  exprInner(minBp = 0) {
     let left = this.prefix();
     const start = left.s;
     const done = (node) => { node.s = start; node.e = this.prevEnd(); return node; };
@@ -902,7 +913,21 @@ class Parser {
 }
 
 function parse(src) {
-  return new Parser(tokenize(src)).program();
+  const ast = guardStack(() => new Parser(tokenize(src)).program());
+  checkAstDepth(ast);
+  return ast;
+}
+// 構文木が深すぎないかを、再帰を使わずに調べる(長い 1 + 1 + ... などは、パーサーの入れ子の数え方では見つからない)
+function checkAstDepth(ast) {
+  const stack = [[ast, 0]];
+  while (stack.length) {
+    const [v, d] = stack.pop();
+    if (!v || typeof v !== 'object') continue;
+    const node = !Array.isArray(v) && (v.type || v.k);
+    const nd = node ? d + 1 : d;
+    if (nd > MAX_AST_DEPTH) throw new NeoSyntaxError(v.line || 1, `式や入れ子が深すぎます(${MAX_AST_DEPTH} 段まで)。途中の結果を変数に入れて分けてください`, v.s, v.e);
+    for (const k in v) if (k[0] !== '_') { const c = v[k]; if (c && typeof c === 'object') stack.push([c, nd]); }
+  }
 }
 const BUILTIN_BASE = -1e9;   // 組み込みの定義の位置(エディタのジャンプ先などに使わない)
 function parseBuiltin(src) {

@@ -208,3 +208,13 @@ function readTriple(src, i, line, base) {
   tok.end = base + end + 3;
   return tok;
 }
+
+// 深すぎる入れ子などで JavaScript のスタックがあふれたら、内部エラーではなく構文エラーとして報告する
+const MAX_NEST = 150;   // 括弧・ブロック・型の入れ子の上限
+const MAX_AST_DEPTH = 600;   // 構文木の深さの上限(1 + 1 + ... のような長い式も含む)
+function guardStack(fn) {
+  try { return fn(); } catch (e) {
+    if (e instanceof RangeError && /call stack/i.test(e.message)) throw new NeoSyntaxError(1, 'プログラムが複雑すぎて処理できません(入れ子が深すぎるか、式が長すぎます)');
+    throw e;
+  }
+}

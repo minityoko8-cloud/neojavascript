@@ -27,6 +27,8 @@ cd <リポジトリ名>
 node neojs.js examples/01-ようこそ.njs
 ```
 
+安全機能は必要になったときに少しずつ覚えれば大丈夫です([学ぶ順番](docs/学ぶ順番.md))。
+
 `npm link` すると、どこからでも `neojs` コマンドで使えます。ブラウザで試すなら `playground.html` を開いてください(インターネット接続は不要です)。
 
 ## 安全性の考え方
@@ -403,6 +405,8 @@ limit { iterations: 10000, time: 5000 } { processData() }
 
 ### unsafe と @unsafe
 
+`globalThis`・`process`・`require` や、`any` の値の `.constructor`・`__proto__` のように、権限のチェックを迂回できてしまうものも `unsafe { }` の中でだけ使えます。`secure` では、`declare module` で型を書いた JavaScript の関数が、宣言どおりの値を返すかを実行時にも確かめます([詳しく](docs/安全性の仕様.md#6-権限の迂回とjavascript-との境界))。
+
 危険な操作は `unsafe { }` の中でだけ使えます。組み込みでは `reveal()`・`rawHtml()`・`declassify()` が対象で、自分の関数や `declare fn` にも `@unsafe` を付けられます。
 
 `reveal()` で取り出した値は、`unsafe { }` の外へ持ち出せません(外の変数への代入、`return`、`print`、`throw` などはエラー)。関数に引数として渡すのは OK です。どうしても外へ出すときは `declassify(値)` で明示します。
@@ -480,7 +484,16 @@ declare fn encodeURIComponent(s: string): string
 
 ## 開発に参加する
 
-`src/` を直したら `node build.js` で `neojs.js` と `playground.html` を作り直し、`npm test`(`node test.js` と `node test-lsp.js`)で確かめてください。変換結果が意図して変わったときは `node test.js --update` で回帰テストのスナップショットを更新します。GitHub Actions でも同じテストが動きます。
+`src/` を直したら `node build.js` で `neojs.js` と `playground.html` を作り直し、`npm test` で確かめてください。次の4つが動きます。
+
+| テスト | 内容 |
+|---|---|
+| `node test.js` | 機能のテストと、変換結果の回帰テスト |
+| `node test-lsp.js` | エディタ支援(LSP) |
+| `node test-security.js` | 敵対的テスト: 悪意ある入力・循環参照・非同期・JS との境界・権限の迂回・secret の漏洩・コンパイラへの攻撃 |
+| `node test-fuzz.js` | ファズテスト: 壊したプログラムで、コンパイラ・整形・LSP が内部エラーを起こさないか(`node test-fuzz.js 50000 7` で回数と乱数の種を指定) |
+
+変換結果が意図して変わったときは `node test.js --update` で回帰テストのスナップショットを更新します。GitHub Actions でも同じテストが動きます。
 
 セキュリティ上の問題を見つけたときは [SECURITY.md](SECURITY.md) を見てください。
 

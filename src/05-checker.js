@@ -559,6 +559,14 @@ class TypeChecker {
     }
     for (const s of list) if (s.type === 'Enum') this.declareEnum(s);
     for (const s of list) if (s.type === 'Capability') this.capability(s);
+    // Node.js の組み込みモジュールを直接読み込むには、その権限が必要
+    for (const m of this.nodeImports || []) {
+      // 権限の範囲(paths・hosts)を指定していると、組み込みモジュールではその範囲を守れない
+      const scoped = m.caps.filter((c) => { const g = this.grants.get(c); return g && g.opts && g.opts.props && g.opts.props.length; });
+      if (scoped.length) this.error(m.node, `capability ${scoped.join('・')} で範囲を指定しているので、範囲を守れない "${m.spec}" は直接読み込めません`, { hints: [m.spec.includes('fs') ? 'neo:fs を使う(範囲のチェックが効きます)' : 'neo:http を使う(範囲のチェックが効きます)'] });
+      else this.needCaps(m.node, m.caps, `"${m.spec}"`);
+    }
+    this.nodeImports = [];
     for (const s of list) {
       if (s.type !== 'TypeAlias' || s.params.length) continue;
       const info = this.lookup('@' + s.name);
@@ -678,6 +686,9 @@ class TypeChecker {
   }
   importStmt(s) {
     const specNode = { s: s.specS, e: s.specE };
+    const nodeCaps = NODE_MODULE_CAPS[s.spec.replace(/^node:/, '')];
+    // capability の宣言を読んだあとで確かめる(import は capability より先に処理されるため)
+    if (nodeCaps) (this.nodeImports ||= []).push({ spec: s.spec, node: specNode, caps: nodeCaps });
     const mod = this.modules.get(s.spec) ?? this.opts.resolveModule?.(s.spec) ?? null;
     const anyAll = () => {
       for (const n of s.named) this.declare(n.local, { t: PRIM.any, kind: 'const' });
@@ -1023,6 +1034,12 @@ class TypeChecker {
         if (info.deprecated) this.warn(e, `${e.name} は非推奨です${info.deprecated.msg ? `: ${info.deprecated.msg}` : ''}`);
         if (info.experimental) this.warn(e, `${e.name} は実験的な機能です(今後変わるかもしれません)`);
         if (info.caps) this.needCaps(e, info.caps, e.name);
+        if (info.kind === 'builtin' && AMBIENT.has(e.name)) {
+          if (!this.unsafeDepth) this.error(e, `${e.name} は unsafe { } の中でだけ使えます(権限のチェックを通らずに、ファイル・ネットワーク・環境変数などを使えてしまうため)`, {
+            hints: e.name === 'process' ? ['環境変数は env<型>("名前")、引数や終了は neo:process を使う'] : e.name === 'require' ? ['import { ... } from "..." で読み込む'] : ['必要なら unsafe { } で囲み、理由をコメントに書く'],
+          });
+          this.note('unsafe-call', e, `${e.name} を直接使っています`, 'medium');
+        }
         const fr = this.fns[this.fns.length - 1];
         if (fr && fr.pure && info.kind === 'builtin' && ['print', 'dbg', 'console'].includes(e.name)) this.error(e, `@pure の関数では ${e.name} は使えません(画面への出力は副作用のため)`);
         if (fr && fr.pure && info.kind === 'fn' && !info.pure && info.caps) this.error(e, `@pure の関数から、権限を使う関数 ${e.name} は呼べません`);
@@ -1740,8 +1757,16 @@ class TypeChecker {
     this.noteType({ s: e.propS ?? e.s, e: e.e }, t);
     return t;
   }
+  // constructor・__proto__ や Object.setPrototypeOf などは、任意のコードの実行やプロトタイプ汚染につながる
+  dangerousMember(node, prop, objNode) {
+    if (this.unsafeDepth) return;
+    const isObject = objNode && objNode.type === 'Ident' && objNode.name === 'Object' && this.lookup('Object')?.kind === 'builtin';
+    if (DANGEROUS_PROPS.has(prop)) this.error(node, `.${prop} は unsafe { } の中でだけ使えます(任意のコードの実行やプロトタイプ汚染につながるため)`);
+    else if (isObject && DANGEROUS_OBJECT_FNS.has(prop)) this.error(node, `Object.${prop} は unsafe { } の中でだけ使えます(プロトタイプを書き換えられるため)`);
+  }
   memberRaw(e) {
     if (e.obj.type === 'Ident' && e.obj.name === 'Math' && e.prop === 'random' && this.lookup('Math')?.kind === 'builtin') this.needCaps(e, ['Random'], 'Math.random()');
+    this.dangerousMember(e, e.prop, e.obj);
     if (!e.optional) {
       const p = this.pathOf(e);
       const nar = p && this.lookup('#' + p);
@@ -1861,6 +1886,10 @@ class TypeChecker {
   index(e) {
     let ot = prune(this.infer(e.obj));
     const it = this.infer(e.idx);
+    if (e.idx.type === 'Str' && typeof e.idx.value === 'string') this.dangerousMember(e, e.idx.value, e.obj);
+    else if (this.secure && !this.unsafeDepth && ['any', 'unknown'].includes(ot.k) && kindOf(prune(it)) !== 'number') {
+      this.error(e, 'secure モードでは、any の値に文字列のキーで [ ] を使えるのは unsafe { } の中だけです(constructor などに届いてしまうため)', { hints: ['値を validate<型>() で確かめてから使う'] });
+    }
     if (e.obj._chain && hasNull(ot)) ot = prune(stripNull(ot));
     else if (!['any', 'unknown'].includes(ot.k) && hasNull(ot)) {
       this.error(e.obj, `${typeStr(ot)} 型は null かもしれないので [ ] は使えません`);
@@ -1901,7 +1930,8 @@ function lineCol(src, off) {
 }
 
 // 型チェック。エラーがあれば NeoTypeError を投げる。結果は { warnings, exports }
-function typecheck(ast, src = '', opts = {}) {
+function typecheck(...a) { return guardStack(() => typecheckInner(...a)); }
+function typecheckInner(ast, src = '', opts = {}) {
   const tc = new TypeChecker(src, opts);
   tc.scopes.push(new Map());
   tc.stmts(ast);
@@ -1926,6 +1956,8 @@ function typecheck(ast, src = '', opts = {}) {
   const fix = (list) => list.sort((a, b) => a.s - b.s).map((x) => ({ ...x, ...lineCol(src, x.s) }));
   const warnings = fix(tc.warnings);
   if (tc.errors.length && !opts.collect && !opts.audit) throw new NeoTypeError(fix(tc.errors), warnings);
+  // secure 以上では、JavaScript との境界(declare module)を実行時にも確かめる
+  Object.defineProperty(ast, '_secure', { value: !!tc.secure, configurable: true });
   return { warnings, exports: { values, types }, errors: fix(tc.errors), info: tc.collect, checker: tc, audit: tc.audit && fix(tc.audit) };
 }
 
@@ -1935,12 +1967,17 @@ function formatError(src, err, file = '') {
   const text = src.split('\n')[line - 1] ?? '';
   const wide = (ch) => (/[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(ch) ? 2 : 1);
   const width = (s) => [...s].reduce((n, ch) => n + wide(ch), 0);
-  const startInLine = col - 1;
-  const endInLine = Math.min(text.length, startInLine + Math.max(1, err.e - err.s));
-  const pad = ' '.repeat(width(text.slice(0, startInLine)));
-  const marks = '^'.repeat(Math.max(1, width(text.slice(startInLine, endInLine))));
+  // とても長い行は、エラーの場所のまわりだけを見せる
+  const WIN = 100;
+  let from = 0, to = text.length;
+  if (text.length > WIN * 2) { from = Math.max(0, col - 1 - WIN / 2); to = Math.min(text.length, from + WIN * 2); }
+  const shown = (from > 0 ? '…' : '') + text.slice(from, to) + (to < text.length ? '…' : '');
+  const startInLine = col - 1 - from + (from > 0 ? 1 : 0);
+  const endInLine = Math.min(shown.length, startInLine + Math.max(1, Math.min(err.e - err.s, WIN)));
+  const pad = ' '.repeat(width(shown.slice(0, startInLine)));
+  const marks = '^'.repeat(Math.max(1, width(shown.slice(startInLine, endInLine))));
   const g = ' '.repeat(String(line).length);
-  let out = `${file ? file + ':' : ''}${line}:${col}\n ${line} | ${text}\n ${g} | ${pad}${marks}\n ${g}   ${err.msg}`;
+  let out = `${file ? file + ':' : ''}${line}:${col}\n ${line} | ${shown}\n ${g} | ${pad}${marks}\n ${g}   ${err.msg}`;
   if (err.cause) out += `\n ${g}   原因: ${err.cause}`;
   if (err.hints && err.hints.length) out += `\n ${g}   修正候補:\n` + err.hints.map((h) => ` ${g}     ${h}`).join('\n');
   return out;

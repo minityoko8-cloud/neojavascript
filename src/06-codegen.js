@@ -115,6 +115,18 @@ function genStmt(s, ind) {
     }
     case 'Import': {
       const req = s.spec.startsWith('neo:') ? `__neo(${JSON.stringify(s.spec)})` : `require(${JSON.stringify(s.spec)})`;
+      const decl = G.boundary && !s.spec.startsWith('neo:') && G.declModules.get(s.spec);
+      if (decl && s.named.length) {
+        // secure: declare した型どおりの値が返ってくるかを、呼ぶたびに確かめる
+        const tmp = `__mod${G.modCount = (G.modCount || 0) + 1}`;
+        const lines = [`const ${tmp} = ${req};`];
+        for (const n of s.named) {
+          const item = decl.body.find((d) => d.name === n.name);
+          lines.push(`${ind}const ${n.local} = ${item ? boundaryOf(item, `${tmp}.${n.name}`, `"${s.spec}" の ${n.name}`) : `${tmp}.${n.name}`};`);
+        }
+        if (s.def) lines.push(`${ind}const ${s.def} = ${tmp};`);
+        return lines.join('\n');
+      }
       if (s.def) return `const ${s.def} = ${req};`;
       const names = s.named.map((n) => (n.name === n.local ? n.name : `${n.name}: ${n.local}`));
       return `const { ${names.join(', ')} } = ${req};`;
@@ -552,16 +564,23 @@ const __check = (s, v, p, seen = new WeakSet()) => {
 };
 const __is = (s, v) => __check(s, v, '値') === null;
 // secret<T>: 表示・JSON・文字列への変換では [SECRET] になる
+// 中身は private フィールドに入れ、取り出す関数はこのファイルの中からしか呼べないようにする
+// (外部ライブラリに箱を渡しても、s.constructor などから中身に届かない)
+let __revealBox;
 class __Secret {
   #v;
   constructor(v) { this.#v = v; }
   toString() { return '[SECRET]'; }
   toJSON() { return '[SECRET]'; }
+  valueOf() { return '[SECRET]'; }
+  [Symbol.toPrimitive]() { return '[SECRET]'; }
   [Symbol.for('nodejs.util.inspect.custom')]() { return '[SECRET]'; }
-  static reveal(s) { return s.#v; }
+  static { __revealBox = (s) => s.#v; }
 }
+Object.freeze(__Secret.prototype);
+Object.freeze(__Secret);
 const __secret = (v) => (v instanceof __Secret ? v : new __Secret(v));
-const reveal = (s) => (s instanceof __Secret ? __Secret.reveal(s) : s);
+const reveal = (s) => (s instanceof __Secret ? __revealBox(s) : s);
 const declassify = (x) => x;   // reveal した値を unsafe の外へ出すと明示する(実行時は何もしない)
 const secretEquals = (a, b) => {
   const x = String(reveal(a)), y = String(reveal(b));
@@ -646,18 +665,23 @@ const __limitAsync = async (o, f) => {
   try { return await (o.time != null ? timeout(f(), o.time) : f()); }
   finally { __L.splice(__L.indexOf(l), 1); }
 };
-const __show = (v, d = 0) => {
+const __show = (v, d = 0, seen = new Set()) => {
   if (v instanceof __Secret) return '[SECRET]';
   if (typeof v === 'string') return JSON.stringify(v);
   if (v === null) return 'null';
   if (v === undefined) return 'undefined';
   if (typeof v === 'function') return '[関数]';
   if (v instanceof __Html) return 'html' + JSON.stringify(v.html);
+  if (typeof v !== 'object') return String(v);
+  if (seen.has(v)) return '[循環]';   // 自分自身を含むデータ
   if (d > 4) return '…';
-  if (Array.isArray(v)) return '[' + v.map((x) => __show(x, d + 1)).join(', ') + ']';
-  if (v instanceof Map) return 'Map { ' + [...v].map(([k, x]) => __show(k, d + 1) + ' => ' + __show(x, d + 1)).join(', ') + ' }';
-  if (typeof v === 'object') { const ks = Object.keys(v); return ks.length ? '{ ' + ks.map((k) => k + ': ' + __show(v[k], d + 1)).join(', ') + ' }' : '{}'; }
-  return String(v);
+  seen.add(v);
+  try {
+    if (Array.isArray(v)) return '[' + v.map((x) => __show(x, d + 1, seen)).join(', ') + ']';
+    if (v instanceof Map) return 'Map { ' + [...v].map(([k, x]) => __show(k, d + 1, seen) + ' => ' + __show(x, d + 1, seen)).join(', ') + ' }';
+    const ks = Object.keys(v);
+    return ks.length ? '{ ' + ks.map((k) => k + ': ' + __show(v[k], d + 1, seen)).join(', ') + ' }' : '{}';
+  } finally { seen.delete(v); }
 };
 const __equals = (a, b, seen = new Map()) => {
   if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
@@ -681,7 +705,8 @@ const __clone = (v, memo = new Map()) => {
   if (Array.isArray(v)) { const a = []; memo.set(v, a); v.forEach((x) => a.push(__clone(x, memo))); return a; }
   const o = Object.create(Object.getPrototypeOf(v));
   memo.set(v, o);
-  for (const k of Object.keys(v)) o[k] = __clone(v[k], memo);
+  // __proto__ というキーがあってもプロトタイプを書き換えないよう、defineProperty で入れる
+  for (const k of Object.keys(v)) Object.defineProperty(o, k, { value: __clone(v[k], memo), enumerable: true, writable: true, configurable: true });
   return o;
 };
 const __debug = (v, name) => name + ' ' + __show(v);
@@ -931,7 +956,49 @@ const __neoMods = {
   },
 };
 const __neo = (name) => { const f = __neoMods[name]; if (!f) throw new Error('標準ライブラリに ' + name + ' はありません'); return f(); };
-const __validate = (s, v) => { const r = __check(s, v, '値'); return r ? { ok: false, error: r } : { ok: true, value: __wrapS(s, v) }; };
+// 検証の前に、データをコピーしておく(各プロパティを1回だけ読む)。
+// getter や Proxy が「確かめたときと使うときで違う値」を返しても、確かめたコピーだけを使う。
+const __VALIDATE_DEPTH = 1000;
+const __snap = (v, seen, depth) => {
+  if (v === null || typeof v !== 'object') return v;
+  if (seen.has(v)) return seen.get(v);
+  if (depth > __VALIDATE_DEPTH) throw new __DepthError();
+  if (Array.isArray(v)) {
+    const out = [];
+    seen.set(v, out);
+    const n = v.length;
+    for (let i = 0; i < n; i++) out.push(__snap(v[i], seen, depth + 1));
+    return out;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return v;   // Date や独自クラスなどはそのまま
+  const out = {};
+  seen.set(v, out);
+  for (const k of Object.keys(v)) {
+    // __proto__ というキーでもプロトタイプを書き換えないよう、defineProperty で入れる
+    Object.defineProperty(out, k, { value: __snap(v[k], seen, depth + 1), enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+};
+class __DepthError extends Error {}
+// JavaScript との境界(secure のとき): declare した型と違う値が来たら、その場で止める
+const __boundaryFn = (f, s, isAsync, name) => {
+  if (typeof f !== 'function') throw new TypeError(name + ' は関数のはずですが、そうではありません(declare した型と違います)');
+  const chk = (r) => { const e = __check(s, r, '戻り値'); if (e) throw new TypeError(name + ' の' + e + '(declare した型と違います)'); return __wrapS(s, r); };
+  return function (...a) { const r = f.apply(this, a); return isAsync ? Promise.resolve(r).then(chk) : chk(r); };
+};
+const __boundaryVal = (v, s, name) => { const e = __check(s, v, name); if (e) throw new TypeError(e + '(declare した型と違います)'); return __wrapS(s, v); };
+// validate<T>() は例外を投げず、必ず Result を返す
+const __validate = (s, v) => {
+  try {
+    const copy = __snap(v, new Map(), 0);
+    const r = __check(s, copy, '値');
+    return r ? { ok: false, error: r } : { ok: true, value: __wrapS(s, copy) };
+  } catch (e) {
+    if (e instanceof __DepthError || e instanceof RangeError) return { ok: false, error: '値 の入れ子が深すぎます(' + __VALIDATE_DEPTH + ' 段まで)' };
+    return { ok: false, error: '値 を読み取れませんでした(' + (e && e.message) + ')' };
+  }
+};
 // 検証した値のうち secret<T> の場所を包む(外から来たパスワードなどがログに出ないように)
 const __wrapS = (s, v, seen = new WeakSet()) => {
   if (s.k === 'secret') return v instanceof __Secret ? v : new __Secret(v);
@@ -957,9 +1024,21 @@ const __parseJson = (s, text) => { let v; try { v = JSON.parse(text); } catch (e
 `;
 
 // プログラムを JavaScript にする。module: true なら export を exports.x = x にする
-function generate(ast, { module = false, modId = '', src = '', file = '', tests = false, coverage = null, marks = false, fileIndex = 0 } = {}) {
+// declare した外部の値を、実行時に型を確かめる形にする
+function boundaryOf(item, access, label) {
+  const schema = (t) => (t ? schemaOf(t) : '{k:"any"}');
+  if (item.type === 'DeclareVar') return `__boundaryVal(${access}, ${schema(item.t)}, ${JSON.stringify(label)})`;
+  if (item.type !== 'DeclareFn') return access;
+  let ret = item.ret, isAsync = !!item.async;
+  if (ret && ret.k === 'name' && ret.name === 'Promise') { isAsync = true; ret = ret.args && ret.args[0]; }
+  if (ret && ret.k === 'name' && ret.name === 'void') ret = null;
+  return `__boundaryFn(${access}, ${schema(ret)}, ${isAsync}, ${JSON.stringify(label + '()')})`;
+}
+function generate(...a) { return guardStack(() => generateInner(...a)); }
+function generateInner(ast, { module = false, modId = '', src = '', file = '', tests = false, coverage = null, marks = false, fileIndex = 0 } = {}) {
   const prev = G;
-  G = { aliases: collectAliases(parse(BUILTIN_TYPES), collectAliases(ast)), schemas: new Map(), modId, module, src, file, tests, cov: coverage, marks, fileIndex, limits: contains(ast, 'Limit') || JSON.stringify(ast, (k, v) => (k[0] === '_' ? undefined : v)).includes('"type":"Limit"') };
+  G = { aliases: collectAliases(parse(BUILTIN_TYPES), collectAliases(ast)), schemas: new Map(), modId, module, src, file, tests, cov: coverage, marks, fileIndex, limits: contains(ast, 'Limit') || JSON.stringify(ast, (k, v) => (k[0] === '_' ? undefined : v)).includes('"type":"Limit"'),
+    boundary: !!ast._secure, declModules: new Map(ast.filter((x) => x && x.type === 'DeclareModule').map((x) => [x.name, x])) };
   try {
     let body;
     if (tests) {

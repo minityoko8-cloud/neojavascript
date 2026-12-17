@@ -6,3 +6,4 @@ coverage/
 
 # build.js が neojs.js をコピーして作るもの
 editors/vscode/neojs.js
+tests/fuzz-failures/

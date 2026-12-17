@@ -20,6 +20,7 @@ function analyze(src, { resolveModule } = {}) {
 // 位置にある「いちばん内側」の型の記録
 function typeAt(an, off) {
   let best = null;
+  if (!an || !an.info) return null;   // 構文エラーで解析できなかったとき
   for (const x of an.info.types) {
     if (x.s <= off && off <= x.e && (!best || x.e - x.s < best.e - best.s)) best = x;
   }
@@ -27,12 +28,14 @@ function typeAt(an, off) {
 }
 // 位置にある参照(か宣言そのもの)が指している宣言
 function declAt(an, off) {
+  if (!an || !an.info) return null;
   for (const r of an.info.refs) if (r.s <= off && off <= r.e) return r.decl;
   for (const d of an.info.decls) if (d.s <= off && off <= d.e) return { s: d.s, e: d.e, name: d.name, kind: d.kind, doc: d.doc };
   return null;
 }
 const sameDecl = (a, b) => a && b && a.s === b.s && a.e === b.e;
 function referencesOf(an, decl) {
+  if (!an || !an.info || !decl) return [];
   const out = [{ s: decl.s, e: decl.e }];
   for (const r of an.info.refs) if (sameDecl(r.decl, decl) && !out.some((x) => x.s === r.s)) out.push({ s: r.s, e: r.e });
   return out;

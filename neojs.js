@@ -210,6 +210,16 @@ function readTriple(src, i, line, base) {
   return tok;
 }
 
+// 深すぎる入れ子などで JavaScript のスタックがあふれたら、内部エラーではなく構文エラーとして報告する
+const MAX_NEST = 150;   // 括弧・ブロック・型の入れ子の上限
+const MAX_AST_DEPTH = 600;   // 構文木の深さの上限(1 + 1 + ... のような長い式も含む)
+function guardStack(fn) {
+  try { return fn(); } catch (e) {
+    if (e instanceof RangeError && /call stack/i.test(e.message)) throw new NeoSyntaxError(1, 'プログラムが複雑すぎて処理できません(入れ子が深すぎるか、式が長すぎます)');
+    throw e;
+  }
+}
+
 // ═════════════════════════ 2. 構文解析(パーサー) ═════════════════════════
 const BP = {
   '=': 1, '+=': 1, '-=': 1, '*=': 1, '/=': 1, '%=': 1, '??=': 1,
@@ -263,7 +273,16 @@ class Parser {
     return body;
   }
 
-  block() {
+  // 入れ子の深さを数える(深すぎるとスタックがあふれるので、その前に止める)
+  nest(f) {
+    this.depth = (this.depth || 0) + 1;
+    try {
+      if (this.depth > MAX_NEST) this.fail(this.peek(), `入れ子が深すぎます(${MAX_NEST} 段まで)。関数や変数に分けてください`);
+      return f();
+    } finally { this.depth--; }
+  }
+  block() { return this.nest(() => this.blockInner()); }
+  blockInner() {
     this.expect('{');
     const body = [];
     while (!this.at('}')) {
@@ -557,7 +576,8 @@ class Parser {
   // ── 型の構文 ──
   // number / "ok" / string[] / string? / A | B / { readonly id: number, name?: string }
   // (number) => string / <T>(x: T) => T / Promise<T> / Result<T, E> / readonly T[]
-  type() {
+  type() { return this.nest(() => this.typeInner()); }
+  typeInner() {
     const first = this.peek();
     this.eat('|');   // type X = | A | B のように先頭の | も書ける
     const ts = [this.typeInter()];
@@ -741,7 +761,8 @@ class Parser {
     return this.expr();
   }
 
-  expr(minBp = 0) {
+  expr(minBp = 0) { return this.nest(() => this.exprInner(minBp)); }
+  exprInner(minBp = 0) {
     let left = this.prefix();
     const start = left.s;
     const done = (node) => { node.s = start; node.e = this.prevEnd(); return node; };
@@ -1113,7 +1134,21 @@ class Parser {
 }
 
 function parse(src) {
-  return new Parser(tokenize(src)).program();
+  const ast = guardStack(() => new Parser(tokenize(src)).program());
+  checkAstDepth(ast);
+  return ast;
+}
+// 構文木が深すぎないかを、再帰を使わずに調べる(長い 1 + 1 + ... などは、パーサーの入れ子の数え方では見つからない)
+function checkAstDepth(ast) {
+  const stack = [[ast, 0]];
+  while (stack.length) {
+    const [v, d] = stack.pop();
+    if (!v || typeof v !== 'object') continue;
+    const node = !Array.isArray(v) && (v.type || v.k);
+    const nd = node ? d + 1 : d;
+    if (nd > MAX_AST_DEPTH) throw new NeoSyntaxError(v.line || 1, `式や入れ子が深すぎます(${MAX_AST_DEPTH} 段まで)。途中の結果を変数に入れて分けてください`, v.s, v.e);
+    for (const k in v) if (k[0] !== '_') { const c = v[k]; if (c && typeof c === 'object') stack.push([c, nd]); }
+  }
 }
 const BUILTIN_BASE = -1e9;   // 組み込みの定義の位置(エディタのジャンプ先などに使わない)
 function parseBuiltin(src) {
@@ -1418,7 +1453,24 @@ const BUILTINS = {
   Infinity: 'number',
   undefined: 'void',
 };
-for (const n of ['console', 'Object', 'Array', 'Date', 'Map', 'Set', 'Error', 'Symbol', 'setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'globalThis', 'window', 'document', 'require', 'process', 'module', 'exports']) BUILTINS[n] = 'any';
+for (const n of ['console', 'Object', 'Array', 'Date', 'Map', 'Set', 'Error', 'Symbol', 'globalThis', 'window', 'self', 'document', 'require', 'process', 'module', 'exports']) BUILTINS[n] = 'any';
+// 文字列をコードとして実行させないよう、タイマーは関数だけを受け取る
+BUILTINS.setTimeout = '(f: () => void, ms?: number) => any';
+BUILTINS.setInterval = '(f: () => void, ms?: number) => any';
+BUILTINS.clearTimeout = '(id: any) => void';
+BUILTINS.clearInterval = '(id: any) => void';
+// 権限のチェックを通らずに何でもできてしまう「抜け道」。unsafe { } の中でだけ使える
+const AMBIENT = new Set(['globalThis', 'window', 'self', 'document', 'require', 'process', 'module', 'exports']);
+// any の値で使うと、任意のコードの実行やプロトタイプの書き換えにつながるプロパティ
+const DANGEROUS_PROPS = new Set(['constructor', '__proto__', 'prototype', '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']);
+const DANGEROUS_OBJECT_FNS = new Set(['setPrototypeOf', 'getPrototypeOf', 'defineProperty', 'defineProperties', 'create']);
+// Node.js の組み込みモジュールを直接読み込むときに必要な権限
+const NODE_MODULE_CAPS = {
+  fs: ['FileRead', 'FileWrite'], 'fs/promises': ['FileRead', 'FileWrite'],
+  http: ['Network'], https: ['Network'], http2: ['Network'], net: ['Network'], tls: ['Network'], dgram: ['Network'], dns: ['Network'],
+  child_process: ['Process'], cluster: ['Process'], worker_threads: ['Process'], vm: ['Process'], v8: ['Process'], inspector: ['Process'], module: ['Process'],
+  process: ['Process', 'Env'], os: ['Env'],
+};
 // validate<T>(x) / parse<T>(json) は型引数から実行時の検証コードを作る特別な関数
 const VALIDATORS = new Set(['validate', 'parse']);
 // テストで場所(ファイル:行)を伝える関数
@@ -2065,6 +2117,14 @@ class TypeChecker {
     }
     for (const s of list) if (s.type === 'Enum') this.declareEnum(s);
     for (const s of list) if (s.type === 'Capability') this.capability(s);
+    // Node.js の組み込みモジュールを直接読み込むには、その権限が必要
+    for (const m of this.nodeImports || []) {
+      // 権限の範囲(paths・hosts)を指定していると、組み込みモジュールではその範囲を守れない
+      const scoped = m.caps.filter((c) => { const g = this.grants.get(c); return g && g.opts && g.opts.props && g.opts.props.length; });
+      if (scoped.length) this.error(m.node, `capability ${scoped.join('・')} で範囲を指定しているので、範囲を守れない "${m.spec}" は直接読み込めません`, { hints: [m.spec.includes('fs') ? 'neo:fs を使う(範囲のチェックが効きます)' : 'neo:http を使う(範囲のチェックが効きます)'] });
+      else this.needCaps(m.node, m.caps, `"${m.spec}"`);
+    }
+    this.nodeImports = [];
     for (const s of list) {
       if (s.type !== 'TypeAlias' || s.params.length) continue;
       const info = this.lookup('@' + s.name);
@@ -2184,6 +2244,9 @@ class TypeChecker {
   }
   importStmt(s) {
     const specNode = { s: s.specS, e: s.specE };
+    const nodeCaps = NODE_MODULE_CAPS[s.spec.replace(/^node:/, '')];
+    // capability の宣言を読んだあとで確かめる(import は capability より先に処理されるため)
+    if (nodeCaps) (this.nodeImports ||= []).push({ spec: s.spec, node: specNode, caps: nodeCaps });
     const mod = this.modules.get(s.spec) ?? this.opts.resolveModule?.(s.spec) ?? null;
     const anyAll = () => {
       for (const n of s.named) this.declare(n.local, { t: PRIM.any, kind: 'const' });
@@ -2529,6 +2592,12 @@ class TypeChecker {
         if (info.deprecated) this.warn(e, `${e.name} は非推奨です${info.deprecated.msg ? `: ${info.deprecated.msg}` : ''}`);
         if (info.experimental) this.warn(e, `${e.name} は実験的な機能です(今後変わるかもしれません)`);
         if (info.caps) this.needCaps(e, info.caps, e.name);
+        if (info.kind === 'builtin' && AMBIENT.has(e.name)) {
+          if (!this.unsafeDepth) this.error(e, `${e.name} は unsafe { } の中でだけ使えます(権限のチェックを通らずに、ファイル・ネットワーク・環境変数などを使えてしまうため)`, {
+            hints: e.name === 'process' ? ['環境変数は env<型>("名前")、引数や終了は neo:process を使う'] : e.name === 'require' ? ['import { ... } from "..." で読み込む'] : ['必要なら unsafe { } で囲み、理由をコメントに書く'],
+          });
+          this.note('unsafe-call', e, `${e.name} を直接使っています`, 'medium');
+        }
         const fr = this.fns[this.fns.length - 1];
         if (fr && fr.pure && info.kind === 'builtin' && ['print', 'dbg', 'console'].includes(e.name)) this.error(e, `@pure の関数では ${e.name} は使えません(画面への出力は副作用のため)`);
         if (fr && fr.pure && info.kind === 'fn' && !info.pure && info.caps) this.error(e, `@pure の関数から、権限を使う関数 ${e.name} は呼べません`);
@@ -3246,8 +3315,16 @@ class TypeChecker {
     this.noteType({ s: e.propS ?? e.s, e: e.e }, t);
     return t;
   }
+  // constructor・__proto__ や Object.setPrototypeOf などは、任意のコードの実行やプロトタイプ汚染につながる
+  dangerousMember(node, prop, objNode) {
+    if (this.unsafeDepth) return;
+    const isObject = objNode && objNode.type === 'Ident' && objNode.name === 'Object' && this.lookup('Object')?.kind === 'builtin';
+    if (DANGEROUS_PROPS.has(prop)) this.error(node, `.${prop} は unsafe { } の中でだけ使えます(任意のコードの実行やプロトタイプ汚染につながるため)`);
+    else if (isObject && DANGEROUS_OBJECT_FNS.has(prop)) this.error(node, `Object.${prop} は unsafe { } の中でだけ使えます(プロトタイプを書き換えられるため)`);
+  }
   memberRaw(e) {
     if (e.obj.type === 'Ident' && e.obj.name === 'Math' && e.prop === 'random' && this.lookup('Math')?.kind === 'builtin') this.needCaps(e, ['Random'], 'Math.random()');
+    this.dangerousMember(e, e.prop, e.obj);
     if (!e.optional) {
       const p = this.pathOf(e);
       const nar = p && this.lookup('#' + p);
@@ -3367,6 +3444,10 @@ class TypeChecker {
   index(e) {
     let ot = prune(this.infer(e.obj));
     const it = this.infer(e.idx);
+    if (e.idx.type === 'Str' && typeof e.idx.value === 'string') this.dangerousMember(e, e.idx.value, e.obj);
+    else if (this.secure && !this.unsafeDepth && ['any', 'unknown'].includes(ot.k) && kindOf(prune(it)) !== 'number') {
+      this.error(e, 'secure モードでは、any の値に文字列のキーで [ ] を使えるのは unsafe { } の中だけです(constructor などに届いてしまうため)', { hints: ['値を validate<型>() で確かめてから使う'] });
+    }
     if (e.obj._chain && hasNull(ot)) ot = prune(stripNull(ot));
     else if (!['any', 'unknown'].includes(ot.k) && hasNull(ot)) {
       this.error(e.obj, `${typeStr(ot)} 型は null かもしれないので [ ] は使えません`);
@@ -3407,7 +3488,8 @@ function lineCol(src, off) {
 }
 
 // 型チェック。エラーがあれば NeoTypeError を投げる。結果は { warnings, exports }
-function typecheck(ast, src = '', opts = {}) {
+function typecheck(...a) { return guardStack(() => typecheckInner(...a)); }
+function typecheckInner(ast, src = '', opts = {}) {
   const tc = new TypeChecker(src, opts);
   tc.scopes.push(new Map());
   tc.stmts(ast);
@@ -3432,6 +3514,8 @@ function typecheck(ast, src = '', opts = {}) {
   const fix = (list) => list.sort((a, b) => a.s - b.s).map((x) => ({ ...x, ...lineCol(src, x.s) }));
   const warnings = fix(tc.warnings);
   if (tc.errors.length && !opts.collect && !opts.audit) throw new NeoTypeError(fix(tc.errors), warnings);
+  // secure 以上では、JavaScript との境界(declare module)を実行時にも確かめる
+  Object.defineProperty(ast, '_secure', { value: !!tc.secure, configurable: true });
   return { warnings, exports: { values, types }, errors: fix(tc.errors), info: tc.collect, checker: tc, audit: tc.audit && fix(tc.audit) };
 }
 
@@ -3441,12 +3525,17 @@ function formatError(src, err, file = '') {
   const text = src.split('\n')[line - 1] ?? '';
   const wide = (ch) => (/[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/.test(ch) ? 2 : 1);
   const width = (s) => [...s].reduce((n, ch) => n + wide(ch), 0);
-  const startInLine = col - 1;
-  const endInLine = Math.min(text.length, startInLine + Math.max(1, err.e - err.s));
-  const pad = ' '.repeat(width(text.slice(0, startInLine)));
-  const marks = '^'.repeat(Math.max(1, width(text.slice(startInLine, endInLine))));
+  // とても長い行は、エラーの場所のまわりだけを見せる
+  const WIN = 100;
+  let from = 0, to = text.length;
+  if (text.length > WIN * 2) { from = Math.max(0, col - 1 - WIN / 2); to = Math.min(text.length, from + WIN * 2); }
+  const shown = (from > 0 ? '…' : '') + text.slice(from, to) + (to < text.length ? '…' : '');
+  const startInLine = col - 1 - from + (from > 0 ? 1 : 0);
+  const endInLine = Math.min(shown.length, startInLine + Math.max(1, Math.min(err.e - err.s, WIN)));
+  const pad = ' '.repeat(width(shown.slice(0, startInLine)));
+  const marks = '^'.repeat(Math.max(1, width(shown.slice(startInLine, endInLine))));
   const g = ' '.repeat(String(line).length);
-  let out = `${file ? file + ':' : ''}${line}:${col}\n ${line} | ${text}\n ${g} | ${pad}${marks}\n ${g}   ${err.msg}`;
+  let out = `${file ? file + ':' : ''}${line}:${col}\n ${line} | ${shown}\n ${g} | ${pad}${marks}\n ${g}   ${err.msg}`;
   if (err.cause) out += `\n ${g}   原因: ${err.cause}`;
   if (err.hints && err.hints.length) out += `\n ${g}   修正候補:\n` + err.hints.map((h) => ` ${g}     ${h}`).join('\n');
   return out;
@@ -3742,6 +3831,18 @@ function genStmt(s, ind) {
     }
     case 'Import': {
       const req = s.spec.startsWith('neo:') ? `__neo(${JSON.stringify(s.spec)})` : `require(${JSON.stringify(s.spec)})`;
+      const decl = G.boundary && !s.spec.startsWith('neo:') && G.declModules.get(s.spec);
+      if (decl && s.named.length) {
+        // secure: declare した型どおりの値が返ってくるかを、呼ぶたびに確かめる
+        const tmp = `__mod${G.modCount = (G.modCount || 0) + 1}`;
+        const lines = [`const ${tmp} = ${req};`];
+        for (const n of s.named) {
+          const item = decl.body.find((d) => d.name === n.name);
+          lines.push(`${ind}const ${n.local} = ${item ? boundaryOf(item, `${tmp}.${n.name}`, `"${s.spec}" の ${n.name}`) : `${tmp}.${n.name}`};`);
+        }
+        if (s.def) lines.push(`${ind}const ${s.def} = ${tmp};`);
+        return lines.join('\n');
+      }
       if (s.def) return `const ${s.def} = ${req};`;
       const names = s.named.map((n) => (n.name === n.local ? n.name : `${n.name}: ${n.local}`));
       return `const { ${names.join(', ')} } = ${req};`;
@@ -4179,16 +4280,23 @@ const __check = (s, v, p, seen = new WeakSet()) => {
 };
 const __is = (s, v) => __check(s, v, '値') === null;
 // secret<T>: 表示・JSON・文字列への変換では [SECRET] になる
+// 中身は private フィールドに入れ、取り出す関数はこのファイルの中からしか呼べないようにする
+// (外部ライブラリに箱を渡しても、s.constructor などから中身に届かない)
+let __revealBox;
 class __Secret {
   #v;
   constructor(v) { this.#v = v; }
   toString() { return '[SECRET]'; }
   toJSON() { return '[SECRET]'; }
+  valueOf() { return '[SECRET]'; }
+  [Symbol.toPrimitive]() { return '[SECRET]'; }
   [Symbol.for('nodejs.util.inspect.custom')]() { return '[SECRET]'; }
-  static reveal(s) { return s.#v; }
+  static { __revealBox = (s) => s.#v; }
 }
+Object.freeze(__Secret.prototype);
+Object.freeze(__Secret);
 const __secret = (v) => (v instanceof __Secret ? v : new __Secret(v));
-const reveal = (s) => (s instanceof __Secret ? __Secret.reveal(s) : s);
+const reveal = (s) => (s instanceof __Secret ? __revealBox(s) : s);
 const declassify = (x) => x;   // reveal した値を unsafe の外へ出すと明示する(実行時は何もしない)
 const secretEquals = (a, b) => {
   const x = String(reveal(a)), y = String(reveal(b));
@@ -4273,18 +4381,23 @@ const __limitAsync = async (o, f) => {
   try { return await (o.time != null ? timeout(f(), o.time) : f()); }
   finally { __L.splice(__L.indexOf(l), 1); }
 };
-const __show = (v, d = 0) => {
+const __show = (v, d = 0, seen = new Set()) => {
   if (v instanceof __Secret) return '[SECRET]';
   if (typeof v === 'string') return JSON.stringify(v);
   if (v === null) return 'null';
   if (v === undefined) return 'undefined';
   if (typeof v === 'function') return '[関数]';
   if (v instanceof __Html) return 'html' + JSON.stringify(v.html);
+  if (typeof v !== 'object') return String(v);
+  if (seen.has(v)) return '[循環]';   // 自分自身を含むデータ
   if (d > 4) return '…';
-  if (Array.isArray(v)) return '[' + v.map((x) => __show(x, d + 1)).join(', ') + ']';
-  if (v instanceof Map) return 'Map { ' + [...v].map(([k, x]) => __show(k, d + 1) + ' => ' + __show(x, d + 1)).join(', ') + ' }';
-  if (typeof v === 'object') { const ks = Object.keys(v); return ks.length ? '{ ' + ks.map((k) => k + ': ' + __show(v[k], d + 1)).join(', ') + ' }' : '{}'; }
-  return String(v);
+  seen.add(v);
+  try {
+    if (Array.isArray(v)) return '[' + v.map((x) => __show(x, d + 1, seen)).join(', ') + ']';
+    if (v instanceof Map) return 'Map { ' + [...v].map(([k, x]) => __show(k, d + 1, seen) + ' => ' + __show(x, d + 1, seen)).join(', ') + ' }';
+    const ks = Object.keys(v);
+    return ks.length ? '{ ' + ks.map((k) => k + ': ' + __show(v[k], d + 1, seen)).join(', ') + ' }' : '{}';
+  } finally { seen.delete(v); }
 };
 const __equals = (a, b, seen = new Map()) => {
   if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
@@ -4308,7 +4421,8 @@ const __clone = (v, memo = new Map()) => {
   if (Array.isArray(v)) { const a = []; memo.set(v, a); v.forEach((x) => a.push(__clone(x, memo))); return a; }
   const o = Object.create(Object.getPrototypeOf(v));
   memo.set(v, o);
-  for (const k of Object.keys(v)) o[k] = __clone(v[k], memo);
+  // __proto__ というキーがあってもプロトタイプを書き換えないよう、defineProperty で入れる
+  for (const k of Object.keys(v)) Object.defineProperty(o, k, { value: __clone(v[k], memo), enumerable: true, writable: true, configurable: true });
   return o;
 };
 const __debug = (v, name) => name + ' ' + __show(v);
@@ -4558,7 +4672,49 @@ const __neoMods = {
   },
 };
 const __neo = (name) => { const f = __neoMods[name]; if (!f) throw new Error('標準ライブラリに ' + name + ' はありません'); return f(); };
-const __validate = (s, v) => { const r = __check(s, v, '値'); return r ? { ok: false, error: r } : { ok: true, value: __wrapS(s, v) }; };
+// 検証の前に、データをコピーしておく(各プロパティを1回だけ読む)。
+// getter や Proxy が「確かめたときと使うときで違う値」を返しても、確かめたコピーだけを使う。
+const __VALIDATE_DEPTH = 1000;
+const __snap = (v, seen, depth) => {
+  if (v === null || typeof v !== 'object') return v;
+  if (seen.has(v)) return seen.get(v);
+  if (depth > __VALIDATE_DEPTH) throw new __DepthError();
+  if (Array.isArray(v)) {
+    const out = [];
+    seen.set(v, out);
+    const n = v.length;
+    for (let i = 0; i < n; i++) out.push(__snap(v[i], seen, depth + 1));
+    return out;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return v;   // Date や独自クラスなどはそのまま
+  const out = {};
+  seen.set(v, out);
+  for (const k of Object.keys(v)) {
+    // __proto__ というキーでもプロトタイプを書き換えないよう、defineProperty で入れる
+    Object.defineProperty(out, k, { value: __snap(v[k], seen, depth + 1), enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+};
+class __DepthError extends Error {}
+// JavaScript との境界(secure のとき): declare した型と違う値が来たら、その場で止める
+const __boundaryFn = (f, s, isAsync, name) => {
+  if (typeof f !== 'function') throw new TypeError(name + ' は関数のはずですが、そうではありません(declare した型と違います)');
+  const chk = (r) => { const e = __check(s, r, '戻り値'); if (e) throw new TypeError(name + ' の' + e + '(declare した型と違います)'); return __wrapS(s, r); };
+  return function (...a) { const r = f.apply(this, a); return isAsync ? Promise.resolve(r).then(chk) : chk(r); };
+};
+const __boundaryVal = (v, s, name) => { const e = __check(s, v, name); if (e) throw new TypeError(e + '(declare した型と違います)'); return __wrapS(s, v); };
+// validate<T>() は例外を投げず、必ず Result を返す
+const __validate = (s, v) => {
+  try {
+    const copy = __snap(v, new Map(), 0);
+    const r = __check(s, copy, '値');
+    return r ? { ok: false, error: r } : { ok: true, value: __wrapS(s, copy) };
+  } catch (e) {
+    if (e instanceof __DepthError || e instanceof RangeError) return { ok: false, error: '値 の入れ子が深すぎます(' + __VALIDATE_DEPTH + ' 段まで)' };
+    return { ok: false, error: '値 を読み取れませんでした(' + (e && e.message) + ')' };
+  }
+};
 // 検証した値のうち secret<T> の場所を包む(外から来たパスワードなどがログに出ないように)
 const __wrapS = (s, v, seen = new WeakSet()) => {
   if (s.k === 'secret') return v instanceof __Secret ? v : new __Secret(v);
@@ -4584,9 +4740,21 @@ const __parseJson = (s, text) => { let v; try { v = JSON.parse(text); } catch (e
 `;
 
 // プログラムを JavaScript にする。module: true なら export を exports.x = x にする
-function generate(ast, { module = false, modId = '', src = '', file = '', tests = false, coverage = null, marks = false, fileIndex = 0 } = {}) {
+// declare した外部の値を、実行時に型を確かめる形にする
+function boundaryOf(item, access, label) {
+  const schema = (t) => (t ? schemaOf(t) : '{k:"any"}');
+  if (item.type === 'DeclareVar') return `__boundaryVal(${access}, ${schema(item.t)}, ${JSON.stringify(label)})`;
+  if (item.type !== 'DeclareFn') return access;
+  let ret = item.ret, isAsync = !!item.async;
+  if (ret && ret.k === 'name' && ret.name === 'Promise') { isAsync = true; ret = ret.args && ret.args[0]; }
+  if (ret && ret.k === 'name' && ret.name === 'void') ret = null;
+  return `__boundaryFn(${access}, ${schema(ret)}, ${isAsync}, ${JSON.stringify(label + '()')})`;
+}
+function generate(...a) { return guardStack(() => generateInner(...a)); }
+function generateInner(ast, { module = false, modId = '', src = '', file = '', tests = false, coverage = null, marks = false, fileIndex = 0 } = {}) {
   const prev = G;
-  G = { aliases: collectAliases(parse(BUILTIN_TYPES), collectAliases(ast)), schemas: new Map(), modId, module, src, file, tests, cov: coverage, marks, fileIndex, limits: contains(ast, 'Limit') || JSON.stringify(ast, (k, v) => (k[0] === '_' ? undefined : v)).includes('"type":"Limit"') };
+  G = { aliases: collectAliases(parse(BUILTIN_TYPES), collectAliases(ast)), schemas: new Map(), modId, module, src, file, tests, cov: coverage, marks, fileIndex, limits: contains(ast, 'Limit') || JSON.stringify(ast, (k, v) => (k[0] === '_' ? undefined : v)).includes('"type":"Limit"'),
+    boundary: !!ast._secure, declModules: new Map(ast.filter((x) => x && x.type === 'DeclareModule').map((x) => [x.name, x])) };
   try {
     let body;
     if (tests) {
@@ -4626,7 +4794,8 @@ const CONT_START = new Set(['|>', '.', '?.', '&&', '||', '??', '+', '*', '/', '%
 // 行末にあると「次の行に続く」とみなすトークン
 const CONT_END = new Set(['=', '=>', '|>', '&&', '||', '??', '+', '-', '*', '/', '%', '==', '!=', '+=', '-=', '??=']);
 
-function format(src) {
+function format(...a) { return guardStack(() => formatInner(...a)); }
+function formatInner(src) {
   const toks = tokenize(src, 1, 0, { comments: true }).filter((t) => t.type !== 'eof');
   // < が型引数の括弧か(f<T>(...) / Promise<number>)、比較か
   const TYPEISH = new Set(['ident', ',', '[', ']', '?', '|', 'str', 'num', '(', ')', '=>', '<', '>', 'null', 'true', 'false', '...']);
@@ -4799,6 +4968,7 @@ function analyze(src, { resolveModule } = {}) {
 // 位置にある「いちばん内側」の型の記録
 function typeAt(an, off) {
   let best = null;
+  if (!an || !an.info) return null;   // 構文エラーで解析できなかったとき
   for (const x of an.info.types) {
     if (x.s <= off && off <= x.e && (!best || x.e - x.s < best.e - best.s)) best = x;
   }
@@ -4806,12 +4976,14 @@ function typeAt(an, off) {
 }
 // 位置にある参照(か宣言そのもの)が指している宣言
 function declAt(an, off) {
+  if (!an || !an.info) return null;
   for (const r of an.info.refs) if (r.s <= off && off <= r.e) return r.decl;
   for (const d of an.info.decls) if (d.s <= off && off <= d.e) return { s: d.s, e: d.e, name: d.name, kind: d.kind, doc: d.doc };
   return null;
 }
 const sameDecl = (a, b) => a && b && a.s === b.s && a.e === b.e;
 function referencesOf(an, decl) {
+  if (!an || !an.info || !decl) return [];
   const out = [{ s: decl.s, e: decl.e }];
   for (const r of an.info.refs) if (sameDecl(r.decl, decl) && !out.some((x) => x.s === r.s)) out.push({ s: r.s, e: r.e });
   return out;

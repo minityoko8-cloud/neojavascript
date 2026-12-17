@@ -10,7 +10,8 @@ const CONT_START = new Set(['|>', '.', '?.', '&&', '||', '??', '+', '*', '/', '%
 // 行末にあると「次の行に続く」とみなすトークン
 const CONT_END = new Set(['=', '=>', '|>', '&&', '||', '??', '+', '-', '*', '/', '%', '==', '!=', '+=', '-=', '??=']);
 
-function format(src) {
+function format(...a) { return guardStack(() => formatInner(...a)); }
+function formatInner(src) {
   const toks = tokenize(src, 1, 0, { comments: true }).filter((t) => t.type !== 'eof');
   // < が型引数の括弧か(f<T>(...) / Promise<number>)、比較か
   const TYPEISH = new Set(['ident', ',', '[', ']', '?', '|', 'str', 'num', '(', ')', '=>', '<', '>', 'null', 'true', 'false', '...']);
