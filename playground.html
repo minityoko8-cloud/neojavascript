@@ -5728,7 +5728,7 @@ function startLsp() {
         documentFormattingProvider: true,
         documentSymbolProvider: true,
       },
-      serverInfo: { name: 'NeoJavascript', version: '0.2.0' },
+      serverInfo: { name: 'NeoJavascript', version: NEOJS_VERSION },
     }),
     shutdown: () => null,
     'textDocument/hover': ({ textDocument, position }) => {
@@ -5977,6 +5977,7 @@ function sourceMap(lineMap, files) {
   return { version: 3, sources: files.map((f) => f.file), sourcesContent: files.map((f) => f.src), names: [], mappings };
 }
 
+const NEOJS_VERSION = '0.2.0';
 const USAGE = `使い方:
   node neojs.js <ファイル.njs>              型チェックして実行
   node neojs.js <ファイル.njs> --check      型チェックだけ
@@ -5990,7 +5991,8 @@ const USAGE = `使い方:
   node neojs.js [フォルダ] --deps            依存パッケージの監査
   node neojs.js <ファイル.njs> --api-check [--save]   公開 API の互換性チェック
   --strict / --secure / --deterministic で保証レベル(ファイルに // neojs: strict などと書いても同じ。audited もあり)
-  node neojs.js --lsp                        エディタ用の Language Server`;
+  node neojs.js --lsp                        エディタ用の Language Server
+  node neojs.js --version                    バージョンを表示`;
 
 // フォルダなら中の .njs を全部(node_modules は除く)
 function njsFiles(target) {
@@ -6262,8 +6264,11 @@ function main() {
   const args = process.argv.slice(2);
   const file = args.find((a) => !a.startsWith('--'));
   if (args.includes('--lsp')) return startLsp();
+  if (args.includes('--version')) { console.log(`NeoJavascript ${NEOJS_VERSION}`); return; }
   if (args.includes('--help') || (!file && !args.includes('--test'))) {
-    console.log(USAGE);
+    // npm でインストールして neojs コマンドとして動かしたときは、そう表示する
+    const cmd = /neojs(\.js)?$/.test(process.argv[1] || '') && !/neojs\.js$/.test(process.argv[1] || '') ? 'neojs' : 'node neojs.js';
+    console.log(USAGE.split('node neojs.js').join(cmd));
     process.exit(file ? 0 : 1);
   }
   const rel = relPath;

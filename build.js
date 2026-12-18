@@ -11,6 +11,9 @@ fs.writeFileSync(path.join(__dirname, 'neojs.js'), '#!/usr/bin/env node\n' + bod
 // VS Code 拡張にも同じものを入れる
 const ext = path.join(__dirname, 'editors', 'vscode');
 if (fs.existsSync(ext)) fs.copyFileSync(path.join(__dirname, 'neojs.js'), path.join(ext, 'neojs.js'));
+// npm の bin として直接実行できるように
+fs.chmodSync(path.join(__dirname, 'neojs.js'), 0o755);
+
 // ブラウザで動く Playground(playground.html)も作り直す
 const tpl = path.join(__dirname, 'playground.template.html');
 if (fs.existsSync(tpl)) {

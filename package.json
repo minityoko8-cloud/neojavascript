@@ -4,12 +4,22 @@
   "description": "A small statically-typed language that compiles to JavaScript, designed so that dangerous things need an explicit reason and permission.",
   "license": "Apache-2.0",
   "author": "minityoko8-cloud",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/minityoko8-cloud/neojavascript.git"
+  },
+  "homepage": "https://github.com/minityoko8-cloud/neojavascript#readme",
+  "bugs": {
+    "url": "https://github.com/minityoko8-cloud/neojavascript/issues"
+  },
   "bin": {
     "neojs": "neojs.js"
   },
   "main": "neojs.js",
   "files": [
     "neojs.js",
+    "docs/",
+    "examples/",
     "README.md",
     "LICENSE",
     "NOTICE",
@@ -17,17 +27,21 @@
   ],
   "scripts": {
     "build": "node build.js",
-    "test": "node test.js && node test-lsp.js && node test-security.js && node test-fuzz.js"
+    "test": "node test.js && node test-lsp.js && node test-security.js && node test-fuzz.js",
+    "prepublishOnly": "node build.js && git diff --exit-code -- neojs.js && npm test"
   },
   "engines": {
     "node": ">=18"
   },
   "keywords": [
     "language",
+    "programming-language",
     "compiler",
     "transpiler",
     "static-typing",
+    "type-inference",
     "javascript",
-    "security"
+    "security",
+    "lsp"
   ]
 }

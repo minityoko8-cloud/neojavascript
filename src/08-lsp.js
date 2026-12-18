@@ -188,7 +188,7 @@ function startLsp() {
         documentFormattingProvider: true,
         documentSymbolProvider: true,
       },
-      serverInfo: { name: 'NeoJavascript', version: '0.2.0' },
+      serverInfo: { name: 'NeoJavascript', version: NEOJS_VERSION },
     }),
     shutdown: () => null,
     'textDocument/hover': ({ textDocument, position }) => {
